@@ -1,3 +1,15 @@
 # pass-gpd
 
 A terminal password and OTP manager compatible with the pass password store.
+
+## Build
+
+```bash
+make
+./build/pass-gpd --version
+```
+
+`make install` installs the binary under `$(PREFIX)/bin` (default
+`/usr/local`), honouring `DESTDIR`.
+
+`make help` lists the targets and the build options.
