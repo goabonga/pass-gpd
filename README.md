@@ -6,6 +6,20 @@
 
 A terminal password and OTP manager compatible with the pass password store.
 
+## Requirements
+
+- [ctui](https://github.com/goabonga/ctui) >= 0.2.0, found with
+  `pkg-config`, and ncursesw;
+- Python 3 for the interface tests.
+
+## Usage
+
+```bash
+pass-gpd
+pass-gpd --help
+pass-gpd --version
+```
+
 ## Build
 
 ```bash
@@ -27,6 +41,7 @@ make test
 
 The unit tests run with AddressSanitizer and UndefinedBehaviorSanitizer;
 pass `SANITIZE=` to disable them on platforms that reject them.
+The interface tests drive the program in a pseudo-terminal.
 `make test` also stages `make install` and checks the manual page.
 
 ## Code quality
