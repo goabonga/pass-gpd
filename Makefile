@@ -36,7 +36,7 @@ BUILD   := build
 LIB_OBJ := $(BUILD)/cli.o $(BUILD)/config.o $(BUILD)/help.o $(BUILD)/ui.o \
 	$(BUILD)/toml_bridge.o
 LIB_OBJ += $(BUILD)/otp.o
-LIB_OBJ += $(BUILD)/qr.o
+LIB_OBJ += $(BUILD)/qr.o $(BUILD)/share.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
