@@ -27,6 +27,11 @@ static const action_spec actions[PASS_GPD_ACT_COUNT] = {
     [PASS_GPD_ACT_FILTER] = {"filter", {"/"}},
     [PASS_GPD_ACT_REVEAL] = {"reveal", {"r"}},
     [PASS_GPD_ACT_COPY] = {"copy", {"c"}},
+    [PASS_GPD_ACT_ADD] = {"add", {"a"}},
+    [PASS_GPD_ACT_EDIT] = {"edit", {"e"}},
+    [PASS_GPD_ACT_RENAME] = {"rename", {"m"}},
+    [PASS_GPD_ACT_DELETE] = {"delete", {"d"}},
+    [PASS_GPD_ACT_SAVE] = {"save", {"Ctrl+S"}},
 };
 
 const char *pass_gpd_config_action_name(pass_gpd_action action)
@@ -72,12 +77,25 @@ static const option_spec options[] = {
      .offset = offsetof(pass_gpd_config, git_enabled),
      .comment = "record every change in the git repository of the store, "
 		"offering to create it"},
+    {.table = "generate",
+     .name = "length",
+     .kind = OPTION_UNSIGNED,
+     .offset = offsetof(pass_gpd_config, generate_length),
+     .comment = "characters of a generated password",
+     .min = 1,
+     .max = 1024},
+    {.table = "generate",
+     .name = "symbols",
+     .kind = OPTION_BOOL,
+     .offset = offsetof(pass_gpd_config, generate_symbols),
+     .comment = "punctuation in generated passwords, not only letters "
+		"and digits"},
 };
 
 #define OPTION_COUNT (sizeof(options) / sizeof(options[0]))
 
-static const char *const tables[] = {"keybindings", "theme", "gpg", "clipboard",
-				     "git"};
+static const char *const tables[] = {"keybindings", "theme", "gpg",
+				     "clipboard",   "git",   "generate"};
 
 static int normalize(int key)
 {
@@ -159,6 +177,8 @@ void pass_gpd_config_default(pass_gpd_config *c)
 	c->foreground = c->background = -1;
 	c->clipboard_timeout = 45;
 	c->git_enabled = true;
+	c->generate_length = 25;
+	c->generate_symbols = true;
 	for (size_t i = 0; i < PASS_GPD_ACT_COUNT; i++)
 		for (size_t j = 0;
 		     j < PASS_GPD_BINDING_KEYS && actions[i].defaults[j]; j++)

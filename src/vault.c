@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -128,6 +129,18 @@ int pass_gpd_vault_init_command(int argc, char **argv, FILE *out, FILE *err)
 	return 0;
 }
 
+/* Whether path (relative to dir) is on disk or tracked by git. */
+static bool known(const char *dir, const char *path)
+{
+	char full[2 * PASS_GPD_STORE_PATH_MAX];
+	struct stat st;
+	int len = snprintf(full, sizeof(full), "%s/%s", dir, path);
+
+	if (len < 0 || (size_t)len >= sizeof(full) || lstat(full, &st) == 0)
+		return true;
+	return pass_gpd_git_tracked(dir, path);
+}
+
 bool pass_gpd_vault_commit(const pass_gpd_vault *v, const char *const *paths,
 			   size_t n, pass_gpd_git_change change,
 			   const char *name, const char *to, char *error,
@@ -141,6 +154,166 @@ bool pass_gpd_vault_commit(const pass_gpd_vault *v, const char *const *paths,
 		snprintf(error, cap, "cannot word the commit of %s", name);
 		return false;
 	}
+	/* A path neither on disk nor in the index cannot be staged: an
+	 * entry removed or renamed before git ever tracked it. */
+	const char *kept[2];
+	size_t count = 0;
+	for (size_t i = 0; i < n && count < 2; i++)
+		if (known(v->store->dir, paths[i]))
+			kept[count++] = paths[i];
+	if (n <= 2) {
+		if (!count)
+			return true;
+		paths = kept;
+		n = count;
+	}
 	return pass_gpd_git_commit(v->store->dir, paths, n, message, v->gpg,
 				   error, cap);
+}
+
+/* The recipients of the entry name, as a list. */
+static bool recipients(const pass_gpd_vault *v, const char *name,
+		       pass_gpd_store_list *out, char *error, size_t cap)
+{
+	if (!pass_gpd_store_recipients(v->store, name, out, NULL, 0, error,
+				       cap))
+		return false;
+	if (out->count)
+		return true;
+	pass_gpd_store_list_free(out);
+	snprintf(error, cap,
+		 "no GPG id for %s: create the store with "
+		 "pass-gpd --init",
+		 name);
+	return false;
+}
+
+static int compare(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Whether two lists hold the same ids, in any order. */
+static bool same(pass_gpd_store_list *a, pass_gpd_store_list *b)
+{
+	if (a->count != b->count)
+		return false;
+	qsort((void *)a->items, a->count, sizeof(*a->items), compare);
+	qsort((void *)b->items, b->count, sizeof(*b->items), compare);
+	for (size_t i = 0; i < a->count; i++)
+		if (strcmp(a->items[i], b->items[i]) != 0)
+			return false;
+	return true;
+}
+
+/* "<name>.gpg", relative to the store. */
+static bool relative(const char *name, char *out, size_t cap)
+{
+	return (size_t)snprintf(out, cap, "%s.gpg", name) < cap;
+}
+
+static bool encrypt(const pass_gpd_vault *v, const char *name,
+		    const pass_gpd_store_list *to, const char *text, size_t len,
+		    char *error, size_t cap)
+{
+	char path[PASS_GPD_STORE_PATH_MAX];
+
+	if (!pass_gpd_store_path(v->store, name, path, sizeof(path))) {
+		snprintf(error, cap, "invalid entry name: %s", name);
+		return false;
+	}
+	return pass_gpd_store_make_parents(v->store, name, error, cap) &&
+	       pass_gpd_gpg_encrypt(v->gpg, (const char *const *)to->items,
+				    to->count, text, len, path, error, cap);
+}
+
+bool pass_gpd_vault_write(const pass_gpd_vault *v, const char *name,
+			  const char *text, size_t len,
+			  pass_gpd_git_change change, char *error, size_t cap)
+{
+	pass_gpd_store_list to;
+	char file[PASS_GPD_STORE_PATH_MAX + 8];
+	const char *paths[] = {file};
+
+	if (!pass_gpd_store_valid_name(name) ||
+	    !relative(name, file, sizeof(file))) {
+		snprintf(error, cap, "invalid entry name: %s", name);
+		return false;
+	}
+	if (!recipients(v, name, &to, error, cap))
+		return false;
+	bool ok = encrypt(v, name, &to, text, len, error, cap);
+	pass_gpd_store_list_free(&to);
+	return ok && pass_gpd_vault_commit(v, paths, 1, change, name, NULL,
+					   error, cap);
+}
+
+bool pass_gpd_vault_remove(const pass_gpd_vault *v, const char *name,
+			   char *error, size_t cap)
+{
+	char file[PASS_GPD_STORE_PATH_MAX + 8];
+	const char *paths[] = {file};
+
+	if (!relative(name, file, sizeof(file))) {
+		snprintf(error, cap, "invalid entry name: %s", name);
+		return false;
+	}
+	return pass_gpd_store_remove(v->store, name, error, cap) &&
+	       pass_gpd_vault_commit(v, paths, 1, PASS_GPD_GIT_REMOVE, name,
+				     NULL, error, cap);
+}
+
+bool pass_gpd_vault_exists(const pass_gpd_vault *v, const char *name)
+{
+	char path[PASS_GPD_STORE_PATH_MAX];
+
+	return pass_gpd_store_path(v->store, name, path, sizeof(path)) &&
+	       access(path, F_OK) == 0;
+}
+
+bool pass_gpd_vault_move(const pass_gpd_vault *v, const char *from,
+			 const char *to, bool force, char *error, size_t cap)
+{
+	pass_gpd_store_list old_ids, new_ids;
+	pass_gpd_secret text = {0};
+	char src[PASS_GPD_STORE_PATH_MAX + 8], dst[PASS_GPD_STORE_PATH_MAX + 8];
+	const char *paths[] = {src, dst};
+	bool ok;
+
+	if (!pass_gpd_store_valid_name(to) ||
+	    !relative(from, src, sizeof(src)) ||
+	    !relative(to, dst, sizeof(dst))) {
+		snprintf(error, cap, "invalid entry name: %s", to);
+		return false;
+	}
+	if (!force && pass_gpd_vault_exists(v, to)) {
+		snprintf(error, cap, "%s already exists", to);
+		return false;
+	}
+	if (!recipients(v, from, &old_ids, error, cap))
+		return false;
+	if (!recipients(v, to, &new_ids, error, cap)) {
+		pass_gpd_store_list_free(&old_ids);
+		return false;
+	}
+	bool reencrypt = !same(&old_ids, &new_ids);
+	ok = true;
+	if (reencrypt) {
+		/* Decrypted before anything moves: a cancel changes nothing. */
+		char path[PASS_GPD_STORE_PATH_MAX];
+		ok = pass_gpd_store_path(v->store, from, path, sizeof(path));
+		if (ok && v->decrypt)
+			ok = v->decrypt(v->data, path, &text, error, cap);
+		else if (ok)
+			ok = pass_gpd_gpg_decrypt(v->gpg, path, &text, error,
+						  cap);
+	}
+	ok = ok && pass_gpd_store_move(v->store, from, to, force, error, cap);
+	if (ok && reencrypt)
+		ok = encrypt(v, to, &new_ids, text.data, text.len, error, cap);
+	pass_gpd_secret_free(&text);
+	pass_gpd_store_list_free(&old_ids);
+	pass_gpd_store_list_free(&new_ids);
+	return ok && pass_gpd_vault_commit(v, paths, 2, PASS_GPD_GIT_RENAME,
+					   from, to, error, cap);
 }

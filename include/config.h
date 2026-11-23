@@ -20,6 +20,11 @@ typedef enum pass_gpd_action {
 	PASS_GPD_ACT_FILTER,
 	PASS_GPD_ACT_REVEAL,
 	PASS_GPD_ACT_COPY,
+	PASS_GPD_ACT_ADD,
+	PASS_GPD_ACT_EDIT,
+	PASS_GPD_ACT_RENAME,
+	PASS_GPD_ACT_DELETE,
+	PASS_GPD_ACT_SAVE,
 	PASS_GPD_ACT_COUNT
 } pass_gpd_action;
 
@@ -37,6 +42,8 @@ typedef struct pass_gpd_config {
 	pass_gpd_gpg_pinentry pinentry; /* [gpg] pinentry */
 	unsigned clipboard_timeout;	/* [clipboard] timeout, seconds */
 	bool git_enabled;		/* [git] enabled */
+	unsigned generate_length;	/* [generate] length */
+	bool generate_symbols;		/* [generate] symbols */
 	char path[4096]; /* the file that was read, empty for the defaults */
 } pass_gpd_config;
 

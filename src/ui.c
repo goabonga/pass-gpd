@@ -4,7 +4,9 @@
 #include "browse.h"
 #include "clipboard.h"
 #include "config.h"
+#include "editdlg.h"
 #include "entry.h"
+#include "generate.h"
 #include "gpg.h"
 #include "help.h"
 #include "pass-gpd.h"
@@ -21,7 +23,9 @@
 #include <locale.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,8 +37,23 @@ enum { KEY_ESC = 27 };
 /* The dialog over the screen. */
 typedef enum dialog {
 	DIALOG_NONE,
-	DIALOG_GIT_INIT, /* confirm: make the store a git repository */
+	DIALOG_GIT_INIT,  /* confirm: make the store a git repository */
+	DIALOG_DELETE,	  /* confirm: delete the target */
+	DIALOG_OVERWRITE, /* confirm: replace the entry at the new name */
+	DIALOG_ADD_NAME,  /* prompt: the name of a new entry */
+	DIALOG_RENAME,	  /* prompt: the new name of the target */
+	DIALOG_PASSWORD,  /* secret: the password of a new entry */
+	DIALOG_RETYPE,	  /* secret: the same again */
+	DIALOG_EDIT,	  /* editor: the whole text of the target */
 } dialog;
+
+/* What a confirmed overwrite continues. */
+typedef enum pending {
+	PENDING_ADD,
+	PENDING_RENAME,
+} pending;
+
+#define PASSWORD_MAX 1025
 
 typedef struct app {
 	const pass_gpd_config *config;
@@ -50,6 +69,13 @@ typedef struct app {
 	pass_gpd_vault vault;
 	dialog dialog;
 	ctui_confirm confirm;
+	ctui_prompt prompt;
+	pass_gpd_pinentry secret;
+	pass_gpd_editdlg editor;
+	pending pending;
+	char target[PASS_GPD_STORE_PATH_MAX]; /* the entry acted on */
+	char name[PASS_GPD_STORE_PATH_MAX];   /* the text of the prompt */
+	char password[PASSWORD_MAX], retype[PASSWORD_MAX];
 	pass_gpd_pinentry *pinentry; /* the open passphrase dialog */
 	bool told_fallback;
 	double clear_terminal_at; /* when to clear the terminal clipboard */
@@ -116,6 +142,36 @@ static void draw_body(app *a)
 		pass_gpd_browse_draw(&a->browse, 1, 0, rows, COLS);
 }
 
+static void draw_dialog(app *a)
+{
+	char hint[192];
+
+	curs_set(0);
+	switch (a->dialog) {
+	case DIALOG_GIT_INIT:
+	case DIALOG_DELETE:
+	case DIALOG_OVERWRITE:
+		ctui_confirm_draw(&a->confirm);
+		break;
+	case DIALOG_ADD_NAME:
+	case DIALOG_RENAME:
+		curs_set(1);
+		ctui_prompt_draw(&a->prompt);
+		break;
+	case DIALOG_PASSWORD:
+	case DIALOG_RETYPE:
+		pass_gpd_pinentry_draw(&a->secret, LINES, COLS);
+		break;
+	case DIALOG_EDIT:
+		snprintf(hint, sizeof(hint), "%s saves, Esc cancels",
+			 a->config->bindings[PASS_GPD_ACT_SAVE].label);
+		pass_gpd_editdlg_draw(&a->editor, hint, LINES, COLS);
+		break;
+	case DIALOG_NONE:
+		break;
+	}
+}
+
 static void draw(app *a)
 {
 	bool unicode = ctui_theme_unicode();
@@ -145,8 +201,7 @@ static void draw(app *a)
 	draw_body(a);
 	if (LINES > 1)
 		ctui_statusbar_draw(LINES - 1, left, count, right, 1);
-	if (a->dialog != DIALOG_NONE)
-		ctui_confirm_draw(&a->confirm);
+	draw_dialog(a);
 	pass_gpd_help_draw(&a->help);
 	if (a->pinentry)
 		pass_gpd_pinentry_draw(a->pinentry, LINES, COLS);
@@ -235,6 +290,13 @@ static bool decrypt_entry(app *a, const char *name, pass_gpd_entry *entry)
 	}
 	pass_gpd_entry_open(entry, name, &text);
 	return true;
+}
+
+/* The decryption of the vault, for a re-encryption. */
+static bool vault_decrypt(void *data, const char *path, pass_gpd_secret *out,
+			  char *error, size_t cap)
+{
+	return decrypt(data, path, out, error, cap);
 }
 
 static void open_entry(app *a, const char *name)
@@ -364,14 +426,232 @@ static void list_key(app *a, int key, pass_gpd_action action)
 	}
 }
 
-/* The answer to the open dialog. */
+/* A secret of len bytes holding a copy of text, for the entry view. */
+static bool secret_copy(pass_gpd_secret *out, const char *text, size_t len)
+{
+	memset(out, 0, sizeof(*out));
+	out->cap = len + 1;
+	out->data = malloc(out->cap);
+	if (!out->data)
+		return false;
+	out->locked = mlock(out->data, out->cap) == 0;
+	memcpy(out->data, text, len);
+	out->data[len] = '\0';
+	out->len = len;
+	return true;
+}
+
+/* Lists the entries again, selecting name (NULL: keep the selection). */
+static void reload(app *a, const char *name)
+{
+	char keep[PASS_GPD_STORE_PATH_MAX] = "";
+	const char *selected = pass_gpd_browse_selected(&a->browse);
+
+	if (name)
+		snprintf(keep, sizeof(keep), "%s", name);
+	else if (selected)
+		snprintf(keep, sizeof(keep), "%s", selected);
+	load_entries(a);
+	if (keep[0])
+		pass_gpd_browse_select(&a->browse, keep);
+}
+
+/* Shows the entry name with text, as just written. */
+static void show_written(app *a, const char *name, const char *text, size_t len)
+{
+	pass_gpd_secret secret;
+
+	reload(a, name);
+	if (secret_copy(&secret, text, len))
+		pass_gpd_entry_open(&a->entry, name, &secret);
+}
+
+static void close_dialog(app *a)
+{
+	if (a->dialog == DIALOG_PASSWORD || a->dialog == DIALOG_RETYPE)
+		pass_gpd_pinentry_cancel(&a->secret);
+	if (a->dialog == DIALOG_EDIT)
+		pass_gpd_editdlg_close(&a->editor);
+	explicit_bzero(a->password, sizeof(a->password));
+	explicit_bzero(a->retype, sizeof(a->retype));
+	a->dialog = DIALOG_NONE;
+}
+
+static void ask(app *a, dialog d, const char *question, const char *name)
+{
+	a->dialog = d;
+	ctui_confirm_init(&a->confirm, question, name);
+}
+
+static void ask_name(app *a, dialog d, const char *label, const char *value)
+{
+	a->dialog = d;
+	snprintf(a->name, sizeof(a->name), "%s", value);
+	ctui_prompt_init(&a->prompt, label, a->name, sizeof(a->name));
+	a->prompt.used = strlen(a->name);
+}
+
+static void ask_password(app *a, const char *error)
+{
+	char label[PASS_GPD_STORE_PATH_MAX + 96];
+
+	snprintf(label, sizeof(label),
+		 "Password of %s; leave it empty to generate %u characters",
+		 a->target, a->config->generate_length);
+	a->dialog = DIALOG_PASSWORD;
+	pass_gpd_pinentry_open(&a->secret, "New password", label, error,
+			       a->password, sizeof(a->password));
+}
+
+/* Writes the new entry a->target with its password. */
+static void add_entry(app *a, bool generated)
+{
+	char error[1024], message[PASS_GPD_STORE_PATH_MAX + 32];
+	size_t len = strlen(a->password);
+
+	if (len + 1 >= sizeof(a->password)) {
+		close_dialog(a);
+		say(a, CTUI_TONE_BAD, "the password is too long");
+		return;
+	}
+	a->password[len] = '\n';
+	if (!pass_gpd_vault_write(&a->vault, a->target, a->password, len + 1,
+				  generated ? PASS_GPD_GIT_ADD_GENERATED
+					    : PASS_GPD_GIT_ADD_GIVEN,
+				  error, sizeof(error))) {
+		close_dialog(a);
+		reload(a, a->target);
+		say(a, CTUI_TONE_BAD, error);
+		return;
+	}
+	show_written(a, a->target, a->password, len + 1);
+	close_dialog(a);
+	snprintf(message, sizeof(message), "Added %s", a->target);
+	say(a, CTUI_TONE_OK, message);
+}
+
+static void password_given(app *a)
+{
+	if (a->password[0]) {
+		a->dialog = DIALOG_RETYPE;
+		pass_gpd_pinentry_open(&a->secret, "New password",
+				       "Retype the password", NULL, a->retype,
+				       sizeof(a->retype));
+		return;
+	}
+	if (!pass_gpd_generate(a->password, sizeof(a->password),
+			       a->config->generate_length,
+			       a->config->generate_symbols)) {
+		close_dialog(a);
+		say(a, CTUI_TONE_BAD, "cannot generate a password");
+		return;
+	}
+	add_entry(a, true);
+}
+
+static void password_retyped(app *a)
+{
+	if (strcmp(a->password, a->retype) != 0) {
+		explicit_bzero(a->retype, sizeof(a->retype));
+		ask_password(a, "The passwords do not match, try again.");
+		return;
+	}
+	add_entry(a, false);
+}
+
+static void rename_entry(app *a, const char *to, bool force)
+{
+	char error[1024], message[2 * PASS_GPD_STORE_PATH_MAX + 32];
+
+	if (!pass_gpd_vault_move(&a->vault, a->target, to, force, error,
+				 sizeof(error))) {
+		reload(a, NULL);
+		say(a, CTUI_TONE_BAD, a->gpg.cancelled ? "Cancelled" : error);
+		return;
+	}
+	if (a->entry.open && !strcmp(a->entry.name, a->target))
+		snprintf(a->entry.name, sizeof(a->entry.name), "%s", to);
+	reload(a, to);
+	snprintf(message, sizeof(message), "Renamed %s to %s", a->target, to);
+	say(a, CTUI_TONE_OK, message);
+}
+
+static void delete_entry(app *a)
+{
+	char error[1024], message[PASS_GPD_STORE_PATH_MAX + 32];
+
+	if (!pass_gpd_vault_remove(&a->vault, a->target, error,
+				   sizeof(error))) {
+		say(a, CTUI_TONE_BAD, error);
+		return;
+	}
+	if (a->entry.open && !strcmp(a->entry.name, a->target))
+		pass_gpd_entry_close(&a->entry);
+	reload(a, NULL);
+	snprintf(message, sizeof(message), "Deleted %s", a->target);
+	say(a, CTUI_TONE_OK, message);
+}
+
+/* The new name typed for an add or a rename. */
+static void name_given(app *a, dialog d)
+{
+	char name[PASS_GPD_STORE_PATH_MAX];
+
+	snprintf(name, sizeof(name), "%s", a->name);
+	a->dialog = DIALOG_NONE;
+	if (!pass_gpd_store_valid_name(name)) {
+		say(a, CTUI_TONE_BAD, "Invalid entry name");
+		return;
+	}
+	if (d == DIALOG_RENAME && !strcmp(name, a->target))
+		return;
+	a->pending = d == DIALOG_ADD_NAME ? PENDING_ADD : PENDING_RENAME;
+	if (pass_gpd_vault_exists(&a->vault, name)) {
+		/* The name waits in a->name for the answer. */
+		snprintf(a->name, sizeof(a->name), "%s", name);
+		ask(a, DIALOG_OVERWRITE, "Replace the existing entry?",
+		    a->name);
+		return;
+	}
+	if (a->pending == PENDING_ADD) {
+		snprintf(a->target, sizeof(a->target), "%s", name);
+		ask_password(a, NULL);
+	} else {
+		rename_entry(a, name, false);
+	}
+}
+
+static void save_edit(app *a)
+{
+	char error[1024], message[PASS_GPD_STORE_PATH_MAX + 32];
+	size_t len;
+	const char *text = pass_gpd_editdlg_text(&a->editor, &len);
+
+	if (!a->editor.area.modified) {
+		close_dialog(a);
+		return;
+	}
+	if (!pass_gpd_vault_write(&a->vault, a->target, text, len,
+				  PASS_GPD_GIT_EDIT, error, sizeof(error))) {
+		say(a, CTUI_TONE_BAD, error);
+		return; /* the editor stays open with the changes */
+	}
+	show_written(a, a->target, text, len);
+	close_dialog(a);
+	snprintf(message, sizeof(message), "Saved %s", a->target);
+	say(a, CTUI_TONE_OK, message);
+}
+
+/* The answer to the open confirmation. */
 static void answer(app *a, bool yes)
 {
 	char error[1024];
 	dialog d = a->dialog;
 
 	a->dialog = DIALOG_NONE;
-	if (d == DIALOG_GIT_INIT && yes) {
+	if (!yes)
+		return;
+	if (d == DIALOG_GIT_INIT) {
 		bool ok =
 		    pass_gpd_git_init(a->store.dir, a->has_gpg ? &a->gpg : NULL,
 				      error, sizeof(error));
@@ -382,31 +662,183 @@ static void answer(app *a, bool yes)
 		} else {
 			say(a, CTUI_TONE_BAD, error);
 		}
+	} else if (d == DIALOG_DELETE) {
+		delete_entry(a);
+	} else if (d == DIALOG_OVERWRITE && a->pending == PENDING_ADD) {
+		snprintf(a->target, sizeof(a->target), "%s", a->name);
+		ask_password(a, NULL);
+	} else if (d == DIALOG_OVERWRITE) {
+		char to[PASS_GPD_STORE_PATH_MAX];
+		snprintf(to, sizeof(to), "%s", a->name);
+		rename_entry(a, to, true);
+	}
+}
+
+/* The result of a dialog, after a key or a click. */
+static void dialog_result(app *a, ctui_dialog_result r)
+{
+	dialog d = a->dialog;
+
+	if (r == CTUI_DIALOG_OPEN)
+		return;
+	switch (d) {
+	case DIALOG_GIT_INIT:
+	case DIALOG_DELETE:
+	case DIALOG_OVERWRITE:
+		answer(a, r == CTUI_DIALOG_ACCEPTED);
+		break;
+	case DIALOG_ADD_NAME:
+	case DIALOG_RENAME:
+		if (r == CTUI_DIALOG_ACCEPTED)
+			name_given(a, d);
+		else
+			a->dialog = DIALOG_NONE;
+		break;
+	case DIALOG_PASSWORD:
+		if (r == CTUI_DIALOG_ACCEPTED)
+			password_given(a);
+		else
+			close_dialog(a);
+		break;
+	case DIALOG_RETYPE:
+		if (r == CTUI_DIALOG_ACCEPTED)
+			password_retyped(a);
+		else
+			close_dialog(a);
+		break;
+	case DIALOG_EDIT:
+		close_dialog(a);
+		break;
+	case DIALOG_NONE:
+		break;
 	}
 }
 
 static void dialog_key(app *a, int key)
 {
-	ctui_dialog_result r = ctui_confirm_key(&a->confirm, key);
+	ctui_dialog_result r = CTUI_DIALOG_OPEN;
 
-	if (r != CTUI_DIALOG_OPEN)
-		answer(a, r == CTUI_DIALOG_ACCEPTED);
+	switch (a->dialog) {
+	case DIALOG_GIT_INIT:
+	case DIALOG_DELETE:
+	case DIALOG_OVERWRITE:
+		r = ctui_confirm_key(&a->confirm, key);
+		break;
+	case DIALOG_ADD_NAME:
+	case DIALOG_RENAME:
+		r = ctui_prompt_key(&a->prompt, key);
+		break;
+	case DIALOG_PASSWORD:
+	case DIALOG_RETYPE:
+		r = pass_gpd_pinentry_key(&a->secret, key);
+		break;
+	case DIALOG_EDIT:
+		if (pass_gpd_config_action(a->config, key) ==
+		    PASS_GPD_ACT_SAVE) {
+			save_edit(a);
+			return;
+		}
+		r = pass_gpd_editdlg_key(&a->editor, key, LINES, COLS);
+		break;
+	case DIALOG_NONE:
+		break;
+	}
+	dialog_result(a, r);
 }
 
 static void dialog_mouse(app *a, const MEVENT *event)
 {
-	if (!(event->bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
-		return;
-	int hit =
-	    ctui_confirm_hit(&a->confirm, LINES, COLS, event->y, event->x);
-	if (hit >= 0)
-		answer(a, hit == 1);
+	bool press = event->bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED);
+	ctui_dialog_result r = CTUI_DIALOG_OPEN;
+	int hit;
+
+	switch (a->dialog) {
+	case DIALOG_GIT_INIT:
+	case DIALOG_DELETE:
+	case DIALOG_OVERWRITE:
+		hit = press ? ctui_confirm_hit(&a->confirm, LINES, COLS,
+					       event->y, event->x)
+			    : -1;
+		if (hit >= 0)
+			r = hit == 1 ? CTUI_DIALOG_ACCEPTED
+				     : CTUI_DIALOG_CANCELLED;
+		break;
+	case DIALOG_ADD_NAME:
+	case DIALOG_RENAME:
+		if (press && ctui_prompt_close_hit(&a->prompt, LINES, COLS,
+						   event->y, event->x))
+			r = CTUI_DIALOG_CANCELLED;
+		break;
+	case DIALOG_PASSWORD:
+	case DIALOG_RETYPE:
+		r = pass_gpd_pinentry_mouse(&a->secret, event->y, event->x,
+					    event->bstate, LINES, COLS);
+		break;
+	case DIALOG_EDIT:
+		r = pass_gpd_editdlg_mouse(&a->editor, event->y, event->x,
+					   event->bstate, LINES, COLS);
+		break;
+	case DIALOG_NONE:
+		break;
+	}
+	dialog_result(a, r);
 }
 
-static void ask(app *a, dialog d, const char *question, const char *name)
+/* The entry an action applies to: the open one, else the selected one. */
+static const char *target(app *a)
 {
-	a->dialog = d;
-	ctui_confirm_init(&a->confirm, question, name);
+	if (a->entry.open)
+		return a->entry.name;
+	return pass_gpd_browse_selected(&a->browse);
+}
+
+static void start_edit(app *a)
+{
+	const char *name = target(a);
+	char title[PASS_GPD_STORE_PATH_MAX + 8];
+
+	if (!name)
+		return;
+	snprintf(a->target, sizeof(a->target), "%s", name);
+	if (!a->entry.open && !decrypt_entry(a, a->target, &a->entry))
+		return;
+	snprintf(title, sizeof(title), "Edit %s", a->target);
+	if (!pass_gpd_editdlg_open(&a->editor, title, a->entry.text.data,
+				   a->entry.text.len)) {
+		say(a, CTUI_TONE_BAD, "out of memory");
+		return;
+	}
+	a->dialog = DIALOG_EDIT;
+}
+
+/* The actions that change the store; true when action was one. */
+static bool change_key(app *a, pass_gpd_action action)
+{
+	const char *name = target(a);
+
+	switch (action) {
+	case PASS_GPD_ACT_ADD:
+		ask_name(a, DIALOG_ADD_NAME, "Name of the new entry", "");
+		return true;
+	case PASS_GPD_ACT_EDIT:
+		start_edit(a);
+		return true;
+	case PASS_GPD_ACT_RENAME:
+		if (name) {
+			snprintf(a->target, sizeof(a->target), "%s", name);
+			ask_name(a, DIALOG_RENAME, "New name of the entry",
+				 name);
+		}
+		return true;
+	case PASS_GPD_ACT_DELETE:
+		if (name) {
+			snprintf(a->target, sizeof(a->target), "%s", name);
+			ask(a, DIALOG_DELETE, "Delete this entry?", a->target);
+		}
+		return true;
+	default:
+		return false;
+	}
 }
 
 static void mouse(app *a)
@@ -463,6 +895,8 @@ static bool key_pressed(app *a, int key)
 		pass_gpd_help_open(&a->help);
 	else if (action == PASS_GPD_ACT_QUIT)
 		return false;
+	else if (a->has_store && change_key(a, action))
+		return true;
 	else if (a->entry.open)
 		entry_key(a, key, action);
 	else
@@ -539,8 +973,12 @@ static void start(app *a)
 					   sizeof(a->store_error));
 	if (a->has_store)
 		load_entries(a);
-	a->vault =
-	    (pass_gpd_vault){.store = &a->store, .gpg = &a->gpg, .data = a};
+	mlock(a->password, sizeof(a->password));
+	mlock(a->retype, sizeof(a->retype));
+	a->vault = (pass_gpd_vault){.store = &a->store,
+				    .gpg = &a->gpg,
+				    .decrypt = vault_decrypt,
+				    .data = a};
 	if (a->has_store && a->config->git_enabled) {
 		a->vault.git = pass_gpd_git_is_repo(a->store.dir);
 		if (!a->vault.git)
@@ -558,6 +996,7 @@ static void start(app *a)
 
 static void stop(app *a)
 {
+	close_dialog(a);
 	clear_terminal(a, true);
 	pass_gpd_entry_close(&a->entry);
 	pass_gpd_browse_free(&a->browse);
