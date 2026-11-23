@@ -82,6 +82,34 @@ static void test_defaults(void)
 	CHECK(pass_gpd_config_action(&c, 'A') == PASS_GPD_ACT_ADD_OTP);
 	CHECK(strcmp(pass_gpd_config_action_name(PASS_GPD_ACT_ADD_OTP),
 		     "add_otp") == 0);
+	CHECK(pass_gpd_config_action(&c, 's') == PASS_GPD_ACT_SHARE);
+	CHECK(c.share_ttl == 60 && c.share_address[0] == '\0');
+	CHECK(c.qr_graphics == PASS_GPD_QR_AUTO);
+}
+
+static void test_share(void)
+{
+	pass_gpd_config c;
+	char error[256] = "";
+	static const struct {
+		const char *name;
+		pass_gpd_qr_graphics g;
+	} graphics[] = {{"auto", PASS_GPD_QR_AUTO},
+			{"kitty", PASS_GPD_QR_KITTY},
+			{"sixel", PASS_GPD_QR_SIXEL},
+			{"ascii", PASS_GPD_QR_ASCII}};
+
+	CHECK(load("[share]\nttl = 120\naddress = \"192.168.1.2\"\n", &c, error,
+		   sizeof(error)));
+	CHECK(c.share_ttl == 120);
+	CHECK(strcmp(c.share_address, "192.168.1.2") == 0);
+	for (size_t i = 0; i < sizeof(graphics) / sizeof(graphics[0]); i++) {
+		char text[64];
+		snprintf(text, sizeof(text), "[qr]\ngraphics = \"%s\"\n",
+			 graphics[i].name);
+		CHECK(load(text, &c, error, sizeof(error)));
+		CHECK(c.qr_graphics == graphics[i].g);
+	}
 }
 
 static void test_generate(void)
@@ -196,6 +224,16 @@ static void test_errors(void)
 	    {"[generate]\nlength = 0\n", "length: expected 1..1024"},
 	    {"[generate]\nlength = 1025\n", "length: expected 1..1024"},
 	    {"[generate]\nsymbols = 1\n", "symbols: expected true or false"},
+	    {"[share]\nttl = 0\n", "ttl: expected 1..3600"},
+	    {"[share]\nttl = 3601\n", "ttl: expected 1..3600"},
+	    {"[share]\naddress = \"localhost\"\n",
+	     "address: expected \"\" or an IPv4 address"},
+	    {"[share]\naddress = \"::1\"\n",
+	     "address: expected \"\" or an IPv4 address"},
+	    {"[share]\nport = 80\n", "port: unknown share option"},
+	    {"[qr]\ngraphics = \"png\"\n",
+	     "graphics: expected \"auto\", \"kitty\", \"sixel\" or "
+	     "\"ascii\""},
 	    {"[keybindings]\notp = \"c\"\n",
 	     "keybindings: conflict between copy and otp"},
 	    {"[keybindings]\nsave = \"a\"\n",
@@ -238,6 +276,8 @@ static void test_dump_is_valid(void)
 	CHECK(c.git_enabled == defaults.git_enabled);
 	CHECK(c.generate_length == defaults.generate_length);
 	CHECK(c.generate_symbols == defaults.generate_symbols);
+	CHECK(c.share_ttl == defaults.share_ttl);
+	CHECK(c.qr_graphics == defaults.qr_graphics);
 }
 
 int main(void)
@@ -256,6 +296,7 @@ int main(void)
 	test_clipboard();
 	test_git();
 	test_generate();
+	test_share();
 	test_errors();
 	test_dump_is_valid();
 	unlink(path);

@@ -19,8 +19,11 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 
 BINARY = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 else "build/pass-gpd"
 VERSION = subprocess.run([BINARY, "--version"], capture_output=True,
@@ -1368,6 +1371,178 @@ class OtpEntryTests(TerminalClipboard, Pty):
         self.read_until(master, b"Name of the entry of the OTP secret")
         os.write(master, b"\x1b")
         self.quit(pid, master)
+
+
+class ShareTests(Pty):
+    """The share server listens on the loopback interface only."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(OTP_ENTRIES)
+        quiet("git", "-C", self.store, "add", "-A", env=KEYRING.env)
+        quiet("git", "-C", self.store, "commit", "-q", "-m", "Initial.",
+              env=KEYRING.env)
+
+    def share(self, downs, choice, ttl=60, listed=b"3/3"):
+        self.configure(f'[share]\nttl = {ttl}\naddress = "127.0.0.1"\n'
+                       '[qr]\ngraphics = "ascii"\n')
+        pid, master = self.spawn(rows=60, columns=100)
+        self.read_until(master, listed)
+        os.write(master, b"\x1bOB" * downs + b"s")
+        self.read_until(master, b"What to share?")
+        os.write(master, choice)
+        self.read_until(master, b"Waiting for the phone")
+        url = self.search(master, rb"http://127\.0\.0\.1:\d+/[0-9a-f]{32}")
+        code = self.search(master, rb"Code to type on the phone: (\d{6})")
+        self.code = code.group(1).decode()
+        return pid, master, url.group(0).decode()
+
+    def search(self, master, pattern, timeout=10):
+        """Reads until pattern matches the screen, and returns the match."""
+        end = time.monotonic() + timeout
+        found = re.search(pattern, self.shown())
+        while not found and time.monotonic() < end:
+            if select.select([master], [], [], 0.05)[0]:
+                self.screen.feed(os.read(master, 4096))
+            found = re.search(pattern, self.shown())
+        self.assertIsNotNone(found, self.screen.text())
+        return found
+
+    def fetch(self, url, master=None, code=None):
+        """GETs url, or POSTs code to it; the screen is read meanwhile, so
+        that pass-gpd never blocks on a full terminal while it serves."""
+        result = {}
+        data = None if code is None else f"code={code}".encode()
+
+        def get():
+            try:
+                with urllib.request.urlopen(url, data=data, timeout=5) as response:
+                    result["page"] = response.read().decode()
+            except OSError as error:
+                result["error"] = error
+
+        thread = threading.Thread(target=get)
+        thread.start()
+        while thread.is_alive():
+            if master is not None and select.select([master], [], [], 0.05)[0]:
+                self.screen.feed(os.read(master, 4096))
+            thread.join(0.01)
+        if "error" in result:
+            raise result["error"]
+        return result["page"]
+
+    def test_shares_the_password_once(self):
+        pid, master, url = self.share(1, b"\r")  # plain
+        self.read_until(master, "\u2588".encode())  # its QR code
+        form = self.fetch(url, master)  # the URL alone asks the code
+        self.assertIn('name="code"', form)
+        self.assertNotIn("pw-plain", form)
+        page = self.fetch(url, master, self.code)
+        self.assertIn('<pre id="secret" hidden>pw-plain</pre>', page)
+        self.assertIn("Show password", page)
+        self.assertIn("Copy to clipboard", page)
+        self.read_until(master, b"Served")
+        with self.assertRaises(OSError):
+            self.fetch(url, master, self.code)
+        os.write(master, b"\x1b")
+        self.read_until(master, b"3/3")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_otp_code_is_made_when_the_phone_asks(self):
+        pid, master, url = self.share(2, b"\x1bOB\r")  # totp, OTP code
+        page = self.fetch(url, master, self.code)
+        now = int(time.time()) // 30
+        self.assertTrue(any(hotp(SECRET, now + d) in page for d in (-1, 0, 1)), page)
+        self.assertNotIn("pw-totp", page)
+        os.write(master, b"q")
+        self.assertTrue(self.still_running(pid, master))  # q is not Esc
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_an_otp_entry_shares_only_its_code(self):
+        self.store = KEYRING.store({"otp/site": TOTP_URI + "\n"})
+        # Its password is not offered: Enter takes the OTP code.
+        pid, master, url = self.share(0, b"\r", listed=b"1/1")
+        page = self.fetch(url, master, self.code)
+        self.assertTrue(any(code in page for code in totp_codes()), page)
+        self.assertNotIn("otpauth", page)
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_a_hotp_code_shared_increments_the_counter(self):
+        pid, master, url = self.share(0, b"\x1bOB\r")
+        self.assertNotIn(hotp(SECRET, 6), self.fetch(url, master))
+        self.assertIn(hotp(SECRET, 6), self.fetch(url, master, self.code))
+        self.read_until(master, b"Served")
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        text = KEYRING.decrypt(os.path.join(self.store, "hotp/site.gpg"))
+        self.assertIn("counter=6", text)
+
+    def test_three_wrong_codes_block_the_share(self):
+        pid, master, url = self.share(1, b"\r")
+        wrong = f"{(int(self.code) + 1) % 1000000:06d}"
+        for left in ("2 attempts", "1 attempt", None):
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                self.fetch(url, master, wrong)
+            body = raised.exception.read().decode()
+            self.assertEqual(raised.exception.code, 403)
+            self.assertNotIn("pw-plain", body)
+            if left:
+                self.assertIn(f"Wrong code: {left} left.", body)
+        self.read_until(master, b"Blocked")
+        with self.assertRaises(OSError):
+            self.fetch(url, master, self.code)
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_share_expires(self):
+        pid, master, url = self.share(1, b"\r", ttl=1)
+        self.read_until(master, b"Expired")
+        with self.assertRaises(OSError):
+            self.fetch(url, master)
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def close_button(self, stage):
+        helper = os.path.join(os.path.dirname(BINARY), "test_sharedlg")
+        result = subprocess.run([helper, "--close", stage, "60", "100"],
+                                capture_output=True, check=True)
+        return (int(n) + 1 for n in result.stdout.split())
+
+    def test_the_close_button_stops_the_server(self):
+        y, x = self.close_button("share")
+        pid, master, url = self.share(1, b"\r")
+        os.write(master, click(y, x))
+        self.read_until(master, b"3/3")
+        self.assertTrue(self.still_running(pid, master))
+        with self.assertRaises(OSError):
+            self.fetch(url, master)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_close_button_closes_the_menu(self):
+        y, x = self.close_button("menu")
+        self.configure('[qr]\ngraphics = "ascii"\n')
+        pid, master = self.spawn(rows=60, columns=100)
+        self.read_until(master, b"3/3")
+        os.write(master, b"s")
+        self.read_until(master, b"What to share?")
+        os.write(master, click(y, x))
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
 
 
 if __name__ == "__main__":

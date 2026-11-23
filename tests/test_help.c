@@ -121,6 +121,15 @@ static void test_otp_shortcuts(void)
 	CHECK(lists(&help, "Add or replace the OTP secret of the entry", "A"));
 }
 
+static void test_share_shortcuts(void)
+{
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Share the selected entry with a phone", "s"));
+	CHECK(lists(&help, "Share the password or the OTP code", "s"));
+}
+
 static void test_question_keys(void)
 {
 	pass_gpd_help help;
@@ -247,6 +256,7 @@ int main(int argc, char **argv)
 	test_question_keys();
 	test_edit_shortcuts();
 	test_otp_shortcuts();
+	test_share_shortcuts();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;
