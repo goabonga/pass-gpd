@@ -42,6 +42,27 @@ git repository like `pass git init`. It refuses a store that already has a
 `.gpg-id` (use `pass init` to re-encrypt one). It exits with 0 on success,
 1 on an error and 2 without a key.
 
+When an entry has an `otpauth://` line (the format of `pass-otp`), its
+current one-time code is shown under the password, with the seconds it
+stays valid for a time-based (TOTP) code, and the `otpauth://` URI is shown
+as it is, without revealing the password. An OTP entry, whose first line is
+the `otpauth://` URI (as `pass otp insert` writes it), has no password:
+pass-gpd shows its code and its URI, and `c` copies its code. `o` copies
+the code of any entry, like `pass otp -c`. For a counter-based (HOTP)
+code, copying makes the next code: the counter of the line is incremented
+in the entry, which is re-encrypted and committed ("Increment HOTP counter
+for ...").
+
+`A` adds an OTP secret: pass-gpd asks the name of the entry (the open
+entry by default), then its `otpauth://` URI, typed or pasted in clear and
+checked when it is given; an invalid URI is refused with the reason and
+can be corrected. A new entry holds only the URI, like `pass otp insert`
+("Add OTP secret for ... to store."). In an existing entry, the password
+and the other lines are kept and the URI is added as a new line, or
+replaces its `otpauth://` line, like `pass otp append` ("Append OTP secret
+for ..." or "Replace OTP secret for ..."). `Esc`, or a click on the close
+button, cancels at any step.
+
 The store can be changed like with `pass`:
 
 - `a` adds an entry: its name (folders are created as needed), then its
@@ -113,12 +134,14 @@ decrypted secrets never reach the disk.
 | `/` | filter the entries; `Enter` keeps the filter, `Esc` clears it |
 | `Esc` | clear the filter; in an entry, go back to the entries |
 | `r` | in an entry, show or hide the password |
-| `c` | copy the password of the open or selected entry |
+| `c` | copy the password of the open or selected entry, or the OTP code of an OTP entry |
 | `y`, `n` | answer a question; `Esc` answers no |
 | `a` | add an entry |
 | `e` | edit the open or selected entry |
 | `m` | rename or move the open or selected entry |
 | `d` | delete the open or selected entry |
+| `o` | copy the OTP code of the open or selected entry |
+| `A` | add an OTP entry, or an OTP secret to an entry |
 | `Ctrl+S`, `Esc` | in the editor, save or drop the changes |
 | `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
@@ -137,7 +160,7 @@ pass-gpd --check-config                                    # validate the file
 ```
 
 `[keybindings]` binds each action (`help`, `quit`, `open`, `filter`,
-`reveal`, `copy`, `add`, `edit`, `rename`, `delete`, `save`) to a shortcut or to a list of up to four: a printable character
+`reveal`, `copy`, `add`, `edit`, `rename`, `delete`, `save`, `otp`, `add_otp`) to a shortcut or to a list of up to four: a printable character
 (`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1` to `F24`, `Up`, `Down`, `Left`,
 `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Enter`, `Tab`, `Space`,
 `Backspace` or `Delete`. An empty list disables an

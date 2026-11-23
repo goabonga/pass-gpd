@@ -11,6 +11,8 @@ edit = ["e"]
 rename = ["m"]
 delete = ["d"]
 save = ["Ctrl+S"]
+otp = ["o"]
+add_otp = ["A"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]
