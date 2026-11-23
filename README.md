@@ -10,11 +10,12 @@ A terminal password and OTP manager compatible with the pass password store.
 
 - a C11 compiler (gcc or clang) and a C++11 compiler (g++ or clang++);
 - [ctui](https://github.com/goabonga/ctui) >= 0.2.0, ncursesw, json-c,
-  toml11, gpgme, libgcrypt, libqrencode, libxcb and wayland-client, found
-  with `pkg-config`, with `wayland-scanner` and wayland-protocols to
-  build;
+  toml11, gpgme, libgcrypt, libqrencode, libgit2, libxcb and
+  wayland-client, found with `pkg-config`, with `wayland-scanner` and
+  wayland-protocols to build;
 - GnuPG (`gpg` and `gpg-agent`) at run time, with the keys of the store;
-- Python 3 for the interface tests.
+  pass-gpd runs no other program (git is not needed at run time);
+- Python 3 and git for the interface tests.
 
 ## Usage
 
@@ -24,6 +25,7 @@ pass-gpd --help
 pass-gpd --version
 pass-gpd --dump-config
 pass-gpd --check-config
+pass-gpd --init GPG-ID...
 ```
 
 pass-gpd opens the password store of `pass`: `$PASSWORD_STORE_DIR`, or
@@ -34,13 +36,31 @@ with GnuPG: the first line, the password, stays hidden until it is
 revealed, and the other lines of the entry are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
 
+`pass-gpd --init GPG-ID...` creates a new store like `pass init`: the
+folder, its `.gpg-id` listing the keys its entries are encrypted for, and a
+git repository like `pass git init`. It refuses a store that already has a
+`.gpg-id` (use `pass init` to re-encrypt one). It exits with 0 on success,
+1 on an error and 2 without a key.
+
+Like `pass`, pass-gpd records every change of the store in its git
+repository, with the commit messages of `pass`. When the store is not a git
+repository, pass-gpd offers to make it one when it starts (`y` or `n`);
+`[git] enabled = false` turns git off. pass-gpd makes the commits itself,
+by the author of the git configuration (`user.name` and `user.email`, or
+the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables), and signs them when
+the repository asks for it (`commit.gpgsign`, or `pass.signcommits` like
+`pass`): with `user.signingkey`, else the key of the committer's e-mail,
+its passphrase asked like for an entry. Only OpenPGP signatures are made:
+another `gpg.format` is refused rather than committed unsigned.
+
 pass-gpd asks the passphrase of the key itself, in a masked field that
 names the key, and asks again after a wrong passphrase (three tries, like
 the pinentry of GnuPG); `Esc` cancels. It does so through the loopback
 pinentry of `gpg-agent`: when the agent refuses it
 (`no-allow-loopback-pinentry`), pass-gpd says so once and lets the agent
 ask with its own pinentry. With `[gpg] pinentry = "gpg"`, the agent always
-asks with its own pinentry, which gets the terminal while it runs.
+asks with its own pinentry (for an entry or a signed commit), which gets
+the terminal while it runs: the only time pass-gpd leaves the screen.
 
 `c` copies the password of the open or selected entry to the clipboard,
 without running any other program:
@@ -77,6 +97,7 @@ decrypted secrets never reach the disk.
 | `Esc` | clear the filter; in an entry, go back to the entries |
 | `r` | in an entry, show or hide the password |
 | `c` | copy the password of the open or selected entry |
+| `y`, `n` | answer a question; `Esc` answers no |
 | `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
 The keys can be changed in the [configuration](#configuration).
@@ -111,6 +132,10 @@ pass-gpd, `"gpg"` lets `gpg-agent` ask it with its own pinentry.
 
 `[clipboard]` sets `timeout`, the seconds before a copied secret is
 cleared (`0` never clears it, at most `86400`).
+
+`[git]` sets `enabled` (`true` by default): `false` neither records the
+changes in git nor offers to create the repository, nor makes one with
+`--init`.
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.

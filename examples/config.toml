@@ -34,3 +34,7 @@ pinentry = "internal"
 [clipboard]
 # seconds before a copied secret is cleared, 0 = never
 timeout = 45
+
+[git]
+# record every change in the git repository of the store, offering to create it
+enabled = true
