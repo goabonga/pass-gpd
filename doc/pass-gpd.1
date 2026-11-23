@@ -36,6 +36,22 @@ the agent ask with its own pinentry. With \fB[gpg] pinentry = "gpg"\fR,
 the agent always asks with its own pinentry, which gets the terminal while
 it runs.
 .PP
+The copy action puts the password of the open or selected entry in the
+clipboard, without running any other program: through the terminal, with
+an OSC 52 sequence, locally or over ssh, when the terminal accepts it (in
+.BR tmux (1),
+through its passthrough, which needs \fBset \-g allow\-passthrough on\fR:
+the password goes straight to the terminals, never into a tmux buffer);
+and under Wayland, to
+the clipboard of a compositor offering \fBext\-data\-control\-v1\fR or
+\fBwlr\-data\-control\-unstable\-v1\fR, or under X11 to the
+\fBCLIPBOARD\fR selection, held by a pass-gpd process started in the
+background. Like \fBpass \-c\fR, the clipboard is cleared after 45
+seconds: the Wayland or X11 clipboard even when pass-gpd has quit, unless
+another program took it since; the terminal clipboard after the timeout,
+or when pass-gpd quits before it. When nothing could take the copy,
+pass-gpd says so.
+.PP
 pass-gpd forbids core dumps and the tracing of its process, so that
 decrypted secrets never reach the disk.
 .SH "KEYS"
@@ -64,6 +80,9 @@ Clear the filter; in an entry, go back to the entries.
 .TP
 .B r
 In an entry, show or hide the password.
+.TP
+.B c
+Copy the password of the open or selected entry.
 .TP
 .BR Enter ", " Esc
 In the passphrase field, give or cancel the passphrase; a click on the
@@ -95,7 +114,7 @@ pass-gpd \-\-check\-config
 .TP
 \fB[keybindings]\fR
 Binds each action (\fBhelp\fR, \fBquit\fR, \fBopen\fR, \fBfilter\fR,
-\fBreveal\fR) to a shortcut or to a list of up
+\fBreveal\fR, \fBcopy\fR) to a shortcut or to a list of up
 to four: a printable character (\fBq\fR, \fB?\fR), \fBCtrl+A\fR to
 \fBCtrl+Z\fR, \fBF1\fR to \fBF24\fR, \fBUp\fR, \fBDown\fR, \fBLeft\fR,
 \fBRight\fR, \fBHome\fR, \fBEnd\fR, \fBPageUp\fR, \fBPageDown\fR,
@@ -116,6 +135,10 @@ or \fB#RRGGBB\fR.
 Sets \fBpinentry\fR: \fB"internal"\fR (the default) asks the passphrase
 in pass-gpd, \fB"gpg"\fR lets \fBgpg\-agent\fR ask it with its own
 pinentry.
+.TP
+\fB[clipboard]\fR
+Sets \fBtimeout\fR, the seconds before a copied secret is cleared
+(\fB0\fR never clears it, at most \fB86400\fR; default \fB45\fR).
 .SH "EXIT STATUS"
 .TP
 .B 0
@@ -134,6 +157,13 @@ The password store; \fB~/.password\-store\fR when unset.
 .TP
 .B GNUPGHOME
 The GnuPG home folder of the keys; \fB~/.gnupg\fR when unset.
+.TP
+.BR WAYLAND_DISPLAY ", " DISPLAY
+The Wayland or X11 display whose clipboard gets the copies.
+.TP
+.B TMUX
+In a tmux session, the OSC 52 sequence is sent wrapped for its
+passthrough only.
 .TP
 .B XDG_CONFIG_HOME
 The folder of \fBpass-gpd/config.toml\fR; \fB~/.config\fR when unset.
