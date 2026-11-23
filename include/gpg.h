@@ -37,6 +37,7 @@ typedef struct pass_gpd_gpg {
 	bool fell_back;
 	bool cancelled; /* the last operation was cancelled by the hook */
 	bool retrying;	/* internal: the last passphrase was wrong */
+	bool probed;	/* internal: the agent was asked about loopback */
 } pass_gpd_gpg;
 
 /* A buffer of secret bytes, locked in memory when possible; data is
@@ -66,6 +67,15 @@ bool pass_gpd_gpg_init(pass_gpd_gpg *g, pass_gpd_gpg_pinentry mode,
 		       pass_gpd_gpg_ask ask, void *data, char *error,
 		       size_t cap);
 void pass_gpd_gpg_free(pass_gpd_gpg *g);
+
+/*
+ * In the internal mode, asks gpg-agent once (over its Assuan socket)
+ * whether it allows the loopback pinentry. When it refuses, gpg would
+ * silently use the agent's own pinentry: switches to the gpg mode and sets
+ * fell_back, so that the caller can give it the terminal and tell the
+ * user. Called by pass_gpd_gpg_decrypt(); returns fell_back.
+ */
+bool pass_gpd_gpg_check_loopback(pass_gpd_gpg *g);
 
 /*
  * Decrypts the file path into out (released by pass_gpd_secret_free). In

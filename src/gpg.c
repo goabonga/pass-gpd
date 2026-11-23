@@ -220,6 +220,68 @@ static bool loopback_refused(gpgme_error_t err)
 	}
 }
 
+/* Sends command to gpg-agent over its Assuan socket and stores its answer
+ * (0 when it accepts) in *answer; false when the agent cannot be asked. */
+static bool agent_transact(const char *command, gpgme_error_t *answer)
+{
+	const char *socket = gpgme_get_dirinfo("agent-socket");
+	gpgme_error_t err;
+	gpgme_ctx_t ctx;
+
+	*answer = 0;
+	if (!socket || gpgme_new(&ctx) != 0)
+		return false;
+	err = gpgme_set_protocol(ctx, GPGME_PROTOCOL_ASSUAN);
+	if (!err)
+		err = gpgme_ctx_set_engine_info(ctx, GPGME_PROTOCOL_ASSUAN,
+						socket, NULL);
+	if (!err)
+		err = gpgme_op_assuan_transact_ext(
+		    ctx, command, NULL, NULL, NULL, NULL, NULL, NULL, answer);
+	gpgme_release(ctx);
+	return !err;
+}
+
+/* Starts gpg-agent, which a listing of the secret keys needs. */
+static void start_agent(pass_gpd_gpg *g)
+{
+	gpgme_key_t key = NULL;
+
+	if (gpgme_op_keylist_start(g->ctx, NULL, 1) == 0) {
+		gpgme_op_keylist_next(g->ctx, &key);
+		gpgme_op_keylist_end(g->ctx);
+	}
+	if (key)
+		gpgme_key_unref(key);
+}
+
+/*
+ * The answer of gpg-agent to the loopback pinentry mode: 0 when it
+ * accepts it or cannot be asked, else its error. The agent is started
+ * when it does not run yet.
+ */
+static gpgme_error_t ask_agent_loopback(pass_gpd_gpg *g)
+{
+	static const char command[] = "OPTION pinentry-mode=loopback";
+	gpgme_error_t answer;
+
+	if (agent_transact(command, &answer))
+		return answer;
+	start_agent(g);
+	return agent_transact(command, &answer) ? answer : 0;
+}
+
+bool pass_gpd_gpg_check_loopback(pass_gpd_gpg *g)
+{
+	if (g->mode != PASS_GPD_GPG_PINENTRY_INTERNAL || g->probed)
+		return g->fell_back;
+	g->probed = true;
+	if (loopback_refused(ask_agent_loopback(g)) &&
+	    !set_mode(g, PASS_GPD_GPG_PINENTRY_GPG))
+		g->fell_back = true;
+	return g->fell_back;
+}
+
 static gpgme_error_t decrypt_once(pass_gpd_gpg *g, int fd, pass_gpd_secret *out)
 {
 	gpgme_data_t cipher = NULL, plain = NULL;
@@ -245,6 +307,7 @@ bool pass_gpd_gpg_decrypt(pass_gpd_gpg *g, const char *path,
 
 	memset(out, 0, sizeof(*out));
 	g->cancelled = false;
+	pass_gpd_gpg_check_loopback(g);
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return system_failure(error, cap, "cannot open", path, errno);
@@ -356,6 +419,7 @@ bool pass_gpd_gpg_sign(pass_gpd_gpg *g, const char *key, const char *data,
 
 	*out = NULL;
 	g->cancelled = false;
+	pass_gpd_gpg_check_loopback(g);
 	err = signing_key(g, key, &signer);
 	if (err)
 		return failure(error, cap, "no secret key for", key, err);
