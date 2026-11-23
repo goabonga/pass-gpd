@@ -71,6 +71,18 @@ static void test_defaults(void)
 	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_INTERNAL);
 	CHECK(pass_gpd_config_action(&c, 'c') == PASS_GPD_ACT_COPY);
 	CHECK(c.clipboard_timeout == 45);
+	CHECK(c.git_enabled);
+}
+
+static void test_git(void)
+{
+	pass_gpd_config c;
+	char error[256] = "";
+
+	CHECK(load("[git]\nenabled = false\n", &c, error, sizeof(error)));
+	CHECK(!c.git_enabled);
+	CHECK(load("[git]\nenabled = true\n", &c, error, sizeof(error)));
+	CHECK(c.git_enabled);
 }
 
 static void test_clipboard(void)
@@ -159,6 +171,8 @@ static void test_errors(void)
 	    {"[clipboard]\ncommand = \"wl-copy\"\n",
 	     "command: unknown clipboard option"},
 	    {"[clipboard]\nclear = \"x\"\n", "clear: unknown clipboard option"},
+	    {"[git]\nenabled = \"yes\"\n", "enabled: expected true or false"},
+	    {"[git]\nsign = true\n", "sign: unknown git option"},
 	    {"[keybindings]\ncopy = \"r\"\n",
 	     "keybindings: conflict between reveal and copy"},
 	    {"[keybindings]\nreveal = \"q\"\n",
@@ -194,6 +208,7 @@ static void test_dump_is_valid(void)
 	CHECK(memcmp(&c.palette, &defaults.palette, sizeof(c.palette)) == 0);
 	CHECK(c.pinentry == defaults.pinentry);
 	CHECK(c.clipboard_timeout == defaults.clipboard_timeout);
+	CHECK(c.git_enabled == defaults.git_enabled);
 }
 
 int main(void)
@@ -210,6 +225,7 @@ int main(void)
 	test_overrides();
 	test_gpg();
 	test_clipboard();
+	test_git();
 	test_errors();
 	test_dump_is_valid();
 	unlink(path);

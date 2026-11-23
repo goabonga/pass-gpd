@@ -210,6 +210,10 @@ class Keyring:
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CEILING_DIRECTORIES": self.root,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.org",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.org",
         }
         self.agent("allow-loopback-pinentry\npinentry-program /bin/false\n")
         quiet("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
@@ -770,6 +774,120 @@ class ClipboardTests(TerminalClipboard, Pty):
                     XDG_RUNTIME_DIR=self.home.name)
         pid, master = self.copy_github()
         self.assertTrue(self.still_running(pid, master))
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+def cell(*args):
+    """The screen cell (1-based row, column) printed by the cells helper."""
+    helper = os.path.join(os.path.dirname(BINARY), "cells")
+    result = subprocess.run([helper, *args], capture_output=True, check=True)
+    return tuple(int(n) + 1 for n in result.stdout.split())
+
+
+def click(y, x):
+    return f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode()
+
+
+QUESTION = "The store is not a git repository. Initialise one to record its changes?"
+
+
+class GitTests(Pty):
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(ENTRIES, git=False)
+
+    def is_repo(self):
+        return os.path.isdir(os.path.join(self.store, ".git"))
+
+    def log(self):
+        return subprocess.run(["git", "-C", self.store, "log", "--format=%s"],
+                              env=KEYRING.env, capture_output=True,
+                              text=True).stdout
+
+    def asked(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"not a git repository")
+        return pid, master
+
+    def test_yes_makes_the_store_a_repository(self):
+        pid, master = self.asked()
+        os.write(master, b"y")
+        self.read_until(master, b"The store is now a git repository")
+        self.assertTrue(self.is_repo())
+        self.assertIn("Add current contents of password store.", self.log())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def answered_no(self, keys):
+        pid, master = self.asked()
+        os.write(master, keys)
+        time.sleep(0.2)
+        os.write(master, b"\x1bOB\r")
+        self.read_until(master, b"user: octo")
+        self.assertFalse(self.is_repo())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_no_leaves_it_alone(self):
+        self.answered_no(b"n")
+
+    def test_esc_leaves_it_alone(self):
+        self.answered_no(b"\x1b")
+
+    def test_the_close_button_leaves_it_alone(self):
+        y, x = cell("confirm", QUESTION, self.store, "24", "80")
+        self.answered_no(click(y, x))
+
+    def test_not_asked_when_git_is_disabled(self):
+        self.configure("[git]\nenabled = false\n")
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        self.assertNotIn(b"git repository", self.shown())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+class InitTests(Pty):
+    def init(self, *ids, config=None):
+        env = dict(KEYRING.env, PASSWORD_STORE_DIR=self.store,
+                   XDG_CONFIG_HOME=self.home.name)
+        return subprocess.run([BINARY, "--init", *ids], env=env,
+                              capture_output=True, text=True)
+
+    def test_init_creates_the_store_and_its_repository(self):
+        result = self.init("alice@example.org", "bob@example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Password store initialized for "
+                         "alice@example.org, bob@example.org\n")
+        with open(os.path.join(self.store, ".gpg-id")) as f:
+            self.assertEqual(f.read(), "alice@example.org\nbob@example.org\n")
+        self.assertTrue(os.path.isdir(os.path.join(self.store, ".git")))
+        pid, master = self.spawn()
+        self.read_until(master, b"The store is empty")
+        self.assertNotIn(b"git repository", self.shown())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_init_without_git(self):
+        self.configure("[git]\nenabled = false\n")
+        self.assertEqual(self.init("alice@example.org").returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.store, ".git")))
+
+    def test_init_refuses_an_initialised_store(self):
+        self.assertEqual(self.init("alice@example.org").returncode, 0)
+        result = self.init("bob@example.org")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists", result.stderr)
+
+    def test_init_needs_an_id(self):
+        result = self.init()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Usage: pass-gpd --init GPG-ID...", result.stderr)
+
+    def test_a_missing_store_tells_about_init(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"pass-gpd --init GPG-ID")
         os.write(master, b"q")
         self.assertEqual(self.wait_exit(pid, master), 0)
 

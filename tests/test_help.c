@@ -93,6 +93,14 @@ static void test_store_shortcuts(void)
 	CHECK(lists(&help, "Back to the entries", "Esc"));
 }
 
+static void test_question_keys(void)
+{
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Answer a question", "y / n"));
+}
+
 static void test_clipboard_shortcuts(void)
 {
 	pass_gpd_config config;
@@ -208,6 +216,7 @@ int main(int argc, char **argv)
 	test_closed_dialog_ignores_events();
 	test_store_shortcuts();
 	test_clipboard_shortcuts();
+	test_question_keys();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

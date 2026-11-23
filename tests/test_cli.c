@@ -81,6 +81,7 @@ static void test_help(void)
 
 	CHECK(r.status == 0);
 	CHECK(strncmp(r.out, "Usage: pass-gpd", 15) == 0);
+	CHECK(strstr(r.out, "pass-gpd --init GPG-ID...") != NULL);
 	CHECK(r.err[0] == '\0');
 }
 
