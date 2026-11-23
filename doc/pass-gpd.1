@@ -14,6 +14,9 @@ pass-gpd \- terminal password and OTP manager compatible with pass
 .B pass-gpd \-\-dump\-config
 .br
 .B pass-gpd \-\-check\-config
+.br
+.B pass-gpd \-\-init
+.IR GPG-ID ...
 .SH "DESCRIPTION"
 A terminal password and OTP manager compatible with the pass password store.
 It needs an interactive terminal.
@@ -27,14 +30,32 @@ entry decrypts it with GnuPG: its first line, the password, stays hidden
 until it is revealed, and its other lines are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
 .PP
+Like
+.BR pass ,
+pass-gpd records every change of the store in its git repository, with
+the commit messages of
+.BR pass .
+When the store is not a git repository, pass-gpd offers to make it one
+when it starts; \fB[git] enabled = false\fR turns git off. pass-gpd
+makes the commits itself, without the git program, by the author of the
+git configuration (\fBuser.name\fR and \fBuser.email\fR, or the
+\fBGIT_AUTHOR_*\fR and \fBGIT_COMMITTER_*\fR variables), and signs them
+when the repository asks for it (\fBcommit.gpgsign\fR, or
+\fBpass.signcommits\fR like
+.BR pass ):
+with \fBuser.signingkey\fR, else the key of the committer's e-mail, its
+passphrase asked like for an entry. Only OpenPGP signatures are made:
+another \fBgpg.format\fR is refused rather than committed unsigned.
+.PP
 pass-gpd asks the passphrase of the key itself, in a masked field that
 names the key, and asks again after a wrong passphrase (three tries, like
 the pinentry of GnuPG). It does so through the loopback pinentry of
 \fBgpg\-agent\fR: when the agent refuses it
 (\fBno\-allow\-loopback\-pinentry\fR), pass-gpd says so once and lets
 the agent ask with its own pinentry. With \fB[gpg] pinentry = "gpg"\fR,
-the agent always asks with its own pinentry, which gets the terminal while
-it runs.
+the agent always asks with its own pinentry (for an entry or a signed
+commit), which gets the terminal while it runs: the only time pass-gpd
+leaves the screen.
 .PP
 The copy action puts the password of the open or selected entry in the
 clipboard, without running any other program: through the terminal, with
@@ -84,6 +105,9 @@ In an entry, show or hide the password.
 .B c
 Copy the password of the open or selected entry.
 .TP
+.BR y ", " n
+Answer a question; \fBEsc\fR or a click on the close button answers no.
+.TP
 .BR Enter ", " Esc
 In the passphrase field, give or cancel the passphrase; a click on the
 close button cancels it too.
@@ -101,6 +125,12 @@ and exit.
 .TP
 .B \-\-check\-config
 Validate the configuration file and exit.
+.TP
+.BI \-\-init " GPG-ID" ...
+Create a new store like \fBpass init\fR: the folder, its \fB.gpg\-id\fR
+listing the keys its entries are encrypted for and, unless git is
+disabled, a git repository like \fBpass git init\fR. A store that already
+has a \fB.gpg\-id\fR is refused (\fBpass init\fR re-encrypts one).
 .SH "CONFIGURATION"
 pass-gpd reads \fB$XDG_CONFIG_HOME/pass-gpd/config.toml\fR (by default
 \fB~/.config/pass-gpd/config.toml\fR) when it exists. Values left out keep
@@ -139,6 +169,11 @@ pinentry.
 \fB[clipboard]\fR
 Sets \fBtimeout\fR, the seconds before a copied secret is cleared
 (\fB0\fR never clears it, at most \fB86400\fR; default \fB45\fR).
+.TP
+\fB[git]\fR
+Sets \fBenabled\fR (\fBtrue\fR by default): \fBfalse\fR neither records
+the changes in git nor offers to create the repository, nor makes one with
+\fB\-\-init\fR.
 .SH "EXIT STATUS"
 .TP
 .B 0
@@ -146,10 +181,11 @@ Success.
 .TP
 .B 1
 The terminal is not interactive or cannot be initialised, or the
-configuration is invalid.
+configuration is invalid; \fB\-\-init\fR could not create the store.
 .TP
 .B 2
-Invalid command line; the usage is printed on the standard error.
+Invalid command line, or \fB\-\-init\fR without a key; the usage is
+printed on the standard error.
 .SH "ENVIRONMENT"
 .TP
 .B PASSWORD_STORE_DIR
@@ -164,6 +200,15 @@ The Wayland or X11 display whose clipboard gets the copies.
 .B TMUX
 In a tmux session, the OSC 52 sequence is sent wrapped for its
 passthrough only.
+.TP
+.BR GIT_AUTHOR_NAME ", " GIT_AUTHOR_EMAIL ", " GIT_COMMITTER_NAME ", " GIT_COMMITTER_EMAIL
+The author and committer of the commits, instead of the git
+configuration.
+.TP
+.BR GIT_CONFIG_GLOBAL ", " GIT_CONFIG_NOSYSTEM
+The global git configuration file, and whether the system one is read,
+like
+.BR git (1).
 .TP
 .B XDG_CONFIG_HOME
 The folder of \fBpass-gpd/config.toml\fR; \fB~/.config\fR when unset.
