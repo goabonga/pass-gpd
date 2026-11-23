@@ -13,6 +13,7 @@ delete = ["d"]
 save = ["Ctrl+S"]
 otp = ["o"]
 add_otp = ["A"]
+share = ["s"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]
@@ -51,3 +52,13 @@ enabled = true
 length = 25
 # punctuation in generated passwords, not only letters and digits
 symbols = true
+
+[share]
+# seconds a shared secret waits for the phone
+ttl = 60
+# IPv4 address to listen on; "" = the first network interface that is up
+address = ""
+
+[qr]
+# how QR codes are drawn: "auto", "kitty", "sixel" or "ascii"
+graphics = "auto"

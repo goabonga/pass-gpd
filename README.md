@@ -63,6 +63,21 @@ replaces its `otpauth://` line, like `pass otp append` ("Append OTP secret
 for ..." or "Replace OTP secret for ..."). `Esc`, or a click on the close
 button, cancels at any step.
 
+`s` shares the password or the OTP code of an entry with a phone, without
+typing it: pass-gpd asks which (only the code for an OTP entry), then
+serves it once over HTTP on the local
+network (on the address of the first network interface that is up, or
+`[share] address`) behind a random 128-bit link, shown with its QR code
+and a one-time code of six digits. The phone scanning it gets a page
+asking that code; with the right code it gets the secret (an OTP code is
+made at that moment), masked until "Show password", with a "Copy to
+clipboard" button. Three wrong codes block the share. Once served, the
+link stops working, as it does after 60 seconds (`[share] ttl`). The
+dialog shows the seconds left and whether the secret was served, the link
+expired or the share was blocked; closing it (`Esc`) stops the server.
+Anyone on the network who reads both the link and the code before the
+phone can get the secret: share on a trusted network.
+
 The store can be changed like with `pass`:
 
 - `a` adds an entry: its name (folders are created as needed), then its
@@ -142,6 +157,7 @@ decrypted secrets never reach the disk.
 | `d` | delete the open or selected entry |
 | `o` | copy the OTP code of the open or selected entry |
 | `A` | add an OTP entry, or an OTP secret to an entry |
+| `s` | share the password or the OTP code with a phone |
 | `Ctrl+S`, `Esc` | in the editor, save or drop the changes |
 | `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
@@ -160,7 +176,7 @@ pass-gpd --check-config                                    # validate the file
 ```
 
 `[keybindings]` binds each action (`help`, `quit`, `open`, `filter`,
-`reveal`, `copy`, `add`, `edit`, `rename`, `delete`, `save`, `otp`, `add_otp`) to a shortcut or to a list of up to four: a printable character
+`reveal`, `copy`, `add`, `edit`, `rename`, `delete`, `save`, `otp`, `add_otp`, `share`) to a shortcut or to a list of up to four: a printable character
 (`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1` to `F24`, `Up`, `Down`, `Left`,
 `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Enter`, `Tab`, `Space`,
 `Backspace` or `Delete`. An empty list disables an
@@ -185,6 +201,13 @@ changes in git nor offers to create the repository, nor makes one with
 `[generate]` sets the generated passwords: `length` (`25` by default, `1`
 to `1024`) and `symbols` (`true` by default; `false` keeps letters and
 digits only, like `pass generate --no-symbols`).
+
+`[share]` sets `ttl`, the seconds a shared secret waits for the phone
+(`60` by default, `1` to `3600`), and `address`, the IPv4 address to listen
+on (`""`, the default, picks the first network interface that is up, else
+`127.0.0.1`). `[qr]` sets `graphics`, how QR codes are drawn: `"auto"` (the
+default: pixels on terminals that support the Kitty or Sixel graphics,
+else text), `"kitty"`, `"sixel"` or `"ascii"` (text).
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.
