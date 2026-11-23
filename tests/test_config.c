@@ -72,6 +72,22 @@ static void test_defaults(void)
 	CHECK(pass_gpd_config_action(&c, 'c') == PASS_GPD_ACT_COPY);
 	CHECK(c.clipboard_timeout == 45);
 	CHECK(c.git_enabled);
+	CHECK(pass_gpd_config_action(&c, 'a') == PASS_GPD_ACT_ADD);
+	CHECK(pass_gpd_config_action(&c, 'e') == PASS_GPD_ACT_EDIT);
+	CHECK(pass_gpd_config_action(&c, 'm') == PASS_GPD_ACT_RENAME);
+	CHECK(pass_gpd_config_action(&c, 'd') == PASS_GPD_ACT_DELETE);
+	CHECK(pass_gpd_config_action(&c, 19) == PASS_GPD_ACT_SAVE);
+	CHECK(c.generate_length == 25 && c.generate_symbols);
+}
+
+static void test_generate(void)
+{
+	pass_gpd_config c;
+	char error[256] = "";
+
+	CHECK(load("[generate]\nlength = 40\nsymbols = false\n", &c, error,
+		   sizeof(error)));
+	CHECK(c.generate_length == 40 && !c.generate_symbols);
 }
 
 static void test_git(void)
@@ -173,6 +189,11 @@ static void test_errors(void)
 	    {"[clipboard]\nclear = \"x\"\n", "clear: unknown clipboard option"},
 	    {"[git]\nenabled = \"yes\"\n", "enabled: expected true or false"},
 	    {"[git]\nsign = true\n", "sign: unknown git option"},
+	    {"[generate]\nlength = 0\n", "length: expected 1..1024"},
+	    {"[generate]\nlength = 1025\n", "length: expected 1..1024"},
+	    {"[generate]\nsymbols = 1\n", "symbols: expected true or false"},
+	    {"[keybindings]\nsave = \"a\"\n",
+	     "keybindings: conflict between add and save"},
 	    {"[keybindings]\ncopy = \"r\"\n",
 	     "keybindings: conflict between reveal and copy"},
 	    {"[keybindings]\nreveal = \"q\"\n",
@@ -209,6 +230,8 @@ static void test_dump_is_valid(void)
 	CHECK(c.pinentry == defaults.pinentry);
 	CHECK(c.clipboard_timeout == defaults.clipboard_timeout);
 	CHECK(c.git_enabled == defaults.git_enabled);
+	CHECK(c.generate_length == defaults.generate_length);
+	CHECK(c.generate_symbols == defaults.generate_symbols);
 }
 
 int main(void)
@@ -226,6 +249,7 @@ int main(void)
 	test_gpg();
 	test_clipboard();
 	test_git();
+	test_generate();
 	test_errors();
 	test_dump_is_valid();
 	unlink(path);

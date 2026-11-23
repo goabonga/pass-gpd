@@ -93,6 +93,22 @@ static void test_store_shortcuts(void)
 	CHECK(lists(&help, "Back to the entries", "Esc"));
 }
 
+static void test_edit_shortcuts(void)
+{
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Add an entry", "a"));
+	CHECK(lists(&help, "Edit the selected entry", "e"));
+	CHECK(lists(&help, "Rename or move the selected entry", "m"));
+	CHECK(lists(&help, "Delete the selected entry", "d"));
+	CHECK(lists(&help, "Edit the entry", "e"));
+	CHECK(lists(&help, "Rename or move the entry", "m"));
+	CHECK(lists(&help, "Delete the entry", "d"));
+	CHECK(lists(&help, "Save the entry", "Ctrl+S"));
+	CHECK(lists(&help, "Cancel the changes", "Esc"));
+}
+
 static void test_question_keys(void)
 {
 	pass_gpd_help help;
@@ -217,6 +233,7 @@ int main(int argc, char **argv)
 	test_store_shortcuts();
 	test_clipboard_shortcuts();
 	test_question_keys();
+	test_edit_shortcuts();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

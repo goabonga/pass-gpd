@@ -253,7 +253,8 @@ class Keyring:
                        stderr=subprocess.DEVNULL)
 
     def decrypt(self, path):
-        return subprocess.run(["gpg", "--batch", "-q", "-d", path], env=self.env,
+        return subprocess.run(["gpg", "--batch", "-q", "--pinentry-mode", "loopback",
+                               "--passphrase", "bobpass", "-d", path], env=self.env,
                               check=True, capture_output=True).stdout.decode()
 
     def close(self):
@@ -890,6 +891,196 @@ class InitTests(Pty):
         self.read_until(master, b"pass-gpd --init GPG-ID")
         os.write(master, b"q")
         self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+class EditTests(Pty):
+    """Adding, editing, renaming and deleting, committed to git."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(ENTRIES)
+        os.makedirs(os.path.join(self.store, "bob"))
+        with open(os.path.join(self.store, "bob", ".gpg-id"), "w") as f:
+            f.write("bob@example.org\n")
+        quiet("git", "-C", self.store, "add", "-A", env=KEYRING.env)
+        quiet("git", "-C", self.store, "commit", "-q", "-m", "Initial.",
+              env=KEYRING.env)
+
+    def log(self):
+        return subprocess.run(["git", "-C", self.store, "log", "--format=%s"],
+                              env=KEYRING.env, capture_output=True,
+                              text=True).stdout.splitlines()
+
+    def entry(self, name):
+        return KEYRING.decrypt(os.path.join(self.store, name + ".gpg"))
+
+    def recipients(self, name):
+        return subprocess.run(["gpg", "--batch", "--list-packets", "--pinentry-mode",
+                               "cancel", os.path.join(self.store, name + ".gpg")],
+                              env=KEYRING.env, capture_output=True,
+                              text=True).stdout
+
+    def started(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        return pid, master
+
+    def quit(self, pid, master):
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_adds_an_entry_with_a_generated_password(self):
+        pid, master = self.started()
+        os.write(master, b"anew/one\r")
+        self.read_until(master, b"leave it empty to generate 25")
+        os.write(master, b"\r")
+        self.read_until(master, b"Added new/one")
+        self.assertNotIn(b"****\n", self.shown())
+        self.quit(pid, master)
+        password = self.entry("new/one")
+        self.assertEqual(len(password), 26)
+        self.assertTrue(password.endswith("\n"))
+        self.assertEqual(self.log()[0], "Add generated password for new/one.")
+
+    def test_adds_an_entry_with_a_given_password_typed_twice(self):
+        pid, master = self.started()
+        os.write(master, b"agiven\r")
+        self.read_until(master, b"Password of given")
+        os.write(master, b"hunter2\r")
+        self.read_until(master, b"Retype the password")
+        os.write(master, b"hunter3\r")
+        self.read_until(master, b"The passwords do not match")
+        os.write(master, b"hunter2\r")
+        self.read_until(master, b"Retype the password")
+        os.write(master, b"hunter2\r")
+        self.read_until(master, b"Added given")
+        self.quit(pid, master)
+        self.assertEqual(self.entry("given"), "hunter2\n")
+        self.assertEqual(self.log()[0], "Add given password for given to store.")
+
+    def test_adding_over_an_entry_asks_first(self):
+        pid, master = self.started()
+        os.write(master, b"aweb/github\r")
+        self.read_until(master, b"Replace the existing entry?")
+        os.write(master, b"n")
+        self.assertTrue(self.still_running(pid, master))
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/github"), ENTRIES["web/github"])
+
+    def test_an_invalid_name_is_refused(self):
+        pid, master = self.started()
+        os.write(master, b"a../out\r")
+        self.read_until(master, b"Invalid entry name")
+        self.quit(pid, master)
+
+    def test_the_close_button_cancels_the_name(self):
+        y, x = cell("prompt", "Name of the new entry", "24", "80")
+        pid, master = self.started()
+        os.write(master, b"a")
+        self.read_until(master, b"Name of the new entry")
+        os.write(master, click(y, x))
+        time.sleep(0.2)
+        os.write(master, b"q")  # quits only once the prompt is closed
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_close_button_cancels_the_password(self):
+        helper = os.path.join(os.path.dirname(BINARY), "test_pinentry")
+        y, x = (int(n) + 1 for n in subprocess.run(
+            [helper, "--close", "24", "80"], capture_output=True,
+            check=True).stdout.split())
+        pid, master = self.started()
+        os.write(master, b"anew\r")
+        self.read_until(master, b"Password of new")
+        os.write(master, click(y, x))
+        self.quit(pid, master)
+        self.assertFalse(os.path.exists(os.path.join(self.store, "new.gpg")))
+
+    def edit(self):
+        pid, master = self.started()
+        os.write(master, b"\x1bOB\r")
+        self.read_until(master, b"user: octo")
+        os.write(master, b"e")
+        self.read_until(master, b"Edit web/github")
+        os.write(master, b"\x1bOB\x1bOFnote: hi")
+        self.read_until(master, b"note: hi")
+        return pid, master
+
+    def test_edits_an_entry(self):
+        pid, master = self.edit()
+        os.write(master, b"\x13")  # Ctrl+S
+        self.read_until(master, b"Saved web/github")
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/github"), "gh-pass-42\nuser: octonote: hi\n")
+        self.assertEqual(self.log()[0], "Edit password for web/github using pass-gpd.")
+
+    def test_esc_cancels_the_edit(self):
+        pid, master = self.edit()
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/github"), ENTRIES["web/github"])
+        self.assertEqual(self.log(), ["Initial."])
+
+    def test_the_close_button_cancels_the_edit(self):
+        helper = os.path.join(os.path.dirname(BINARY), "test_editdlg")
+        y, x = (int(n) + 1 for n in subprocess.run(
+            [helper, "--close", "24", "80"], capture_output=True,
+            check=True).stdout.split())
+        pid, master = self.edit()
+        os.write(master, click(y, x))
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/github"), ENTRIES["web/github"])
+
+    def test_renames_into_a_folder_of_other_keys(self):
+        pid, master = self.started()
+        os.write(master, b"\x1bOBm")
+        self.read_until(master, b"New name of the entry")
+        os.write(master, b"\x15bob/github\r")  # Ctrl+U clears the name
+        self.read_until(master, b"Renamed web/github to bob/github")
+        self.quit(pid, master)
+        self.assertFalse(os.path.exists(os.path.join(self.store, "web", "github.gpg")))
+        self.assertEqual(self.entry("bob/github"), ENTRIES["web/github"])
+        packets = self.recipients("bob/github")
+        bob = subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys",
+                              "bob@example.org"], env=KEYRING.env,
+                             capture_output=True, text=True).stdout
+        subkey = [line.split(":")[4] for line in bob.splitlines()
+                  if line.startswith("sub:")][0]
+        self.assertIn(subkey, packets)
+        self.assertEqual(self.log()[0], "Rename web/github to bob/github.")
+
+    def test_deletes_after_asking(self):
+        pid, master = self.started()
+        os.write(master, b"d")
+        self.read_until(master, b"Delete this entry?")
+        os.write(master, b"y")
+        self.read_until(master, b"Deleted email/alice")
+        self.read_until(master, b"2/2")
+        self.quit(pid, master)
+        self.assertFalse(os.path.exists(os.path.join(self.store, "email")))
+        self.assertEqual(self.log()[0], "Remove email/alice from store.")
+
+    def test_the_close_button_keeps_the_entry(self):
+        y, x = cell("confirm", "Delete this entry?", "email/alice", "24", "80")
+        pid, master = self.started()
+        os.write(master, b"d")
+        self.read_until(master, b"Delete this entry?")
+        os.write(master, click(y, x))
+        self.quit(pid, master)
+        self.assertTrue(os.path.exists(os.path.join(self.store, "email", "alice.gpg")))
+
+    def test_without_git_nothing_is_committed(self):
+        self.configure("[git]\nenabled = false\n[generate]\nlength = 8\n"
+                       "symbols = false\n")
+        pid, master = self.started()
+        os.write(master, b"ashort\r")
+        self.read_until(master, b"generate 8 characters")
+        os.write(master, b"\r")
+        self.read_until(master, b"Added short")
+        self.quit(pid, master)
+        self.assertTrue(self.entry("short")[:8].isalnum())
+        self.assertEqual(self.log(), ["Initial."])
 
 
 if __name__ == "__main__":
