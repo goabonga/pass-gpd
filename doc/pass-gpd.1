@@ -27,6 +27,15 @@ entry decrypts it with GnuPG: its first line, the password, stays hidden
 until it is revealed, and its other lines are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
 .PP
+pass-gpd asks the passphrase of the key itself, in a masked field that
+names the key, and asks again after a wrong passphrase (three tries, like
+the pinentry of GnuPG). It does so through the loopback pinentry of
+\fBgpg\-agent\fR: when the agent refuses it
+(\fBno\-allow\-loopback\-pinentry\fR), pass-gpd says so once and lets
+the agent ask with its own pinentry. With \fB[gpg] pinentry = "gpg"\fR,
+the agent always asks with its own pinentry, which gets the terminal while
+it runs.
+.PP
 pass-gpd forbids core dumps and the tracing of its process, so that
 decrypted secrets never reach the disk.
 .SH "KEYS"
@@ -55,6 +64,10 @@ Clear the filter; in an entry, go back to the entries.
 .TP
 .B r
 In an entry, show or hide the password.
+.TP
+.BR Enter ", " Esc
+In the passphrase field, give or cancel the passphrase; a click on the
+close button cancels it too.
 .SH "OPTIONS"
 .TP
 .BR \-h ", " \-\-help
@@ -100,8 +113,8 @@ default), a colour name (\fBred\fR, \fBbright_blue\fR, \fBdefault\fR)
 or \fB#RRGGBB\fR.
 .TP
 \fB[gpg]\fR
-Sets \fBpinentry\fR: \fB"internal"\fR (the default) or \fB"gpg"\fR,
-which lets \fBgpg\-agent\fR ask the passphrase of the key with its own
+Sets \fBpinentry\fR: \fB"internal"\fR (the default) asks the passphrase
+in pass-gpd, \fB"gpg"\fR lets \fBgpg\-agent\fR ask it with its own
 pinentry.
 .SH "EXIT STATUS"
 .TP
