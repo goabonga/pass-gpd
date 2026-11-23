@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
+#include "config.h"
 #include "help.h"
 #include "pass-gpd.h"
 
@@ -16,7 +17,6 @@
 
 #define BRAND_UNICODE "\xef\x80\xa3" /* a padlock (Nerd Fonts) */
 #define BRAND_ASCII "[#]"
-#define CTRL_Q 17
 
 /* The brand on green and its divider into the bar. */
 static void draw_brand(const char *lock)
@@ -32,7 +32,7 @@ static void draw_brand(const char *lock)
 				 ctui_tone_background(CTUI_TONE_BAR)));
 }
 
-static void draw(const pass_gpd_help *help)
+static void draw(const pass_gpd_config *config, const pass_gpd_help *help)
 {
 	bool unicode = ctui_theme_unicode();
 	/* The trailing space keeps the cell of the divider. */
@@ -42,6 +42,7 @@ static void draw(const pass_gpd_help *help)
 	const ctui_segment right[] = {
 	    {PASS_GPD_VERSION, CTUI_TONE_DARK, false}};
 
+	ctui_style_begin(&config->style);
 	erase();
 	if (LINES > 0) {
 		ctui_tabbar_draw(0, &bar);
@@ -50,6 +51,7 @@ static void draw(const pass_gpd_help *help)
 	if (LINES > 1)
 		ctui_statusbar_draw(LINES - 1, left, 1, right, 1);
 	pass_gpd_help_draw(help);
+	ctui_style_end();
 	refresh();
 }
 
@@ -63,12 +65,12 @@ static void mouse(pass_gpd_help *help)
 				    COLS);
 }
 
-static int loop(void)
+static int loop(const pass_gpd_config *config)
 {
 	pass_gpd_help help = {0};
 
 	for (;;) {
-		draw(&help);
+		draw(config, &help);
 		int key = getch();
 		if (key == ERR)
 			return 1;
@@ -78,18 +80,27 @@ static int loop(void)
 			mouse(&help);
 		else if (help.open)
 			pass_gpd_help_key(&help, key, LINES, COLS);
-		else if (key == KEY_F(1) || key == '?')
+		else if (pass_gpd_config_action(config, key) ==
+			 PASS_GPD_ACT_HELP)
 			pass_gpd_help_open(&help);
-		else if (key == 'q' || key == CTRL_Q)
+		else if (pass_gpd_config_action(config, key) ==
+			 PASS_GPD_ACT_QUIT)
 			return 0;
 	}
 }
 
 int pass_gpd_run(void)
 {
+	static pass_gpd_config config;
+	char error[512];
+
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
 		fputs("pass-gpd: an interactive terminal is required\n",
 		      stderr);
+		return 1;
+	}
+	if (!pass_gpd_config_load(&config, error, sizeof(error))) {
+		fprintf(stderr, "pass-gpd: %s\n", error);
 		return 1;
 	}
 	setlocale(LC_ALL, "");
@@ -106,8 +117,10 @@ int pass_gpd_run(void)
 		set_escdelay(25);
 		mouseinterval(0);
 		mousemask(ALL_MOUSE_EVENTS, NULL);
-		ctui_theme_init();
-		status = loop();
+		pass_gpd_config_apply(&config);
+		pass_gpd_help_bind(&config);
+		status = loop(&config);
+		pass_gpd_help_bind(NULL);
 	}
 	endwin();
 	delscreen(screen);

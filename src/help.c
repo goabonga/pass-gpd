@@ -5,18 +5,37 @@
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
-static const ctui_help_entry general[] = {
-    {"F1 / ?", "Show the keyboard shortcuts"},
-    {"Esc", "Close the shortcuts"},
-    {"q / Ctrl+Q", "Quit"},
-};
-
+static const pass_gpd_config *bound;
+static pass_gpd_config defaults;
+static ctui_help_entry general[3];
 static const ctui_help_group groups[] = {
     {"General", general, COUNT(general)},
 };
 
+/* The bound configuration, or the defaults. */
+static const pass_gpd_config *config(void)
+{
+	if (bound)
+		return bound;
+	if (!defaults.bindings[PASS_GPD_ACT_QUIT].count)
+		pass_gpd_config_default(&defaults);
+	return &defaults;
+}
+
+void pass_gpd_help_bind(const pass_gpd_config *c)
+{
+	bound = c;
+}
+
 void pass_gpd_help_open(pass_gpd_help *help)
 {
+	const pass_gpd_config *c = config();
+
+	general[0] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_HELP].label,
+				       "Show the keyboard shortcuts"};
+	general[1] = (ctui_help_entry){"Esc", "Close the shortcuts"};
+	general[2] =
+	    (ctui_help_entry){c->bindings[PASS_GPD_ACT_QUIT].label, "Quit"};
 	ctui_helpview_init(&help->view, groups, COUNT(groups));
 	help->view.title = "Keyboard shortcuts";
 	help->open = true;
@@ -26,8 +45,9 @@ void pass_gpd_help_key(pass_gpd_help *help, int key, int lines, int cols)
 {
 	if (!help->open)
 		return;
-	if (key == KEY_F(1) || ctui_helpview_key(&help->view, key, lines,
-						 cols) != CTUI_DIALOG_OPEN)
+	if (pass_gpd_config_action(config(), key) == PASS_GPD_ACT_HELP ||
+	    ctui_helpview_key(&help->view, key, lines, cols) !=
+		CTUI_DIALOG_OPEN)
 		help->open = false;
 }
 
