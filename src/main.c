@@ -7,5 +7,7 @@
 
 int main(int argc, char **argv)
 {
-	return pass_gpd_cli(argc, argv, stdout, stderr);
+	int status = pass_gpd_cli(argc, argv, stdout, stderr);
+
+	return status < 0 ? pass_gpd_run() : status;
 }
