@@ -69,6 +69,19 @@ static void test_defaults(void)
 	CHECK(strcmp(pass_gpd_config_action_name(PASS_GPD_ACT_REVEAL),
 		     "reveal") == 0);
 	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_INTERNAL);
+	CHECK(pass_gpd_config_action(&c, 'c') == PASS_GPD_ACT_COPY);
+	CHECK(c.clipboard_timeout == 45);
+}
+
+static void test_clipboard(void)
+{
+	pass_gpd_config c;
+	char error[256] = "";
+
+	CHECK(load("[clipboard]\ntimeout = 0\n", &c, error, sizeof(error)));
+	CHECK(c.clipboard_timeout == 0);
+	CHECK(load("[clipboard]\ntimeout = 86400\n", &c, error, sizeof(error)));
+	CHECK(c.clipboard_timeout == 86400);
 }
 
 static void test_gpg(void)
@@ -140,6 +153,14 @@ static void test_errors(void)
 	     "pinentry: expected \"internal\" or \"gpg\""},
 	    {"[gpg]\nagent = \"x\"\n", "agent: unknown gpg option"},
 	    {"gpg = 1\n", "gpg: expected a table"},
+	    {"[clipboard]\ntimeout = -1\n", "timeout: expected 0..86400"},
+	    {"[clipboard]\ntimeout = 86401\n", "timeout: expected 0..86400"},
+	    {"[clipboard]\ntimeout = \"45\"\n", "timeout: expected 0..86400"},
+	    {"[clipboard]\ncommand = \"wl-copy\"\n",
+	     "command: unknown clipboard option"},
+	    {"[clipboard]\nclear = \"x\"\n", "clear: unknown clipboard option"},
+	    {"[keybindings]\ncopy = \"r\"\n",
+	     "keybindings: conflict between reveal and copy"},
 	    {"[keybindings]\nreveal = \"q\"\n",
 	     "keybindings: conflict between quit and reveal"},
 	    {"[keybindings\n", path},
@@ -172,6 +193,7 @@ static void test_dump_is_valid(void)
 	CHECK(memcmp(c.bindings, defaults.bindings, sizeof(c.bindings)) == 0);
 	CHECK(memcmp(&c.palette, &defaults.palette, sizeof(c.palette)) == 0);
 	CHECK(c.pinentry == defaults.pinentry);
+	CHECK(c.clipboard_timeout == defaults.clipboard_timeout);
 }
 
 int main(void)
@@ -187,6 +209,7 @@ int main(void)
 	test_missing_file();
 	test_overrides();
 	test_gpg();
+	test_clipboard();
 	test_errors();
 	test_dump_is_valid();
 	unlink(path);

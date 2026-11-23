@@ -93,6 +93,23 @@ static void test_store_shortcuts(void)
 	CHECK(lists(&help, "Back to the entries", "Esc"));
 }
 
+static void test_clipboard_shortcuts(void)
+{
+	pass_gpd_config config;
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Copy the password of the selected entry", "c"));
+	CHECK(lists(&help, "Copy the password", "c"));
+	pass_gpd_config_default(&config);
+	config.bindings[PASS_GPD_ACT_COPY] =
+	    (pass_gpd_binding){.keys = {'y'}, .count = 1, .label = "y"};
+	pass_gpd_help_bind(&config);
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Copy the password", "y"));
+	pass_gpd_help_bind(NULL);
+}
+
 static void test_closing_keys(void)
 {
 	const int keys[] = {ESC, '\n', 'q', '?', KEY_F(1)};
@@ -190,6 +207,7 @@ int main(int argc, char **argv)
 	test_bound_shortcuts();
 	test_closed_dialog_ignores_events();
 	test_store_shortcuts();
+	test_clipboard_shortcuts();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

@@ -4,10 +4,12 @@
 
 """Drive the pass-gpd interface in a pseudo-terminal: python3 test_ui.py BINARY."""
 
+import base64
 import codecs
 import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import struct
@@ -653,6 +655,123 @@ class AgentPinentryTests(Pty):
         self.configure('[gpg]\npinentry = "gpg"\n')
         first, second = self.open_twice()
         self.assertNotIn("refused", first + second)
+
+
+class TerminalClipboard:
+    """Copies are read from the output of pass-gpd, the last OSC 52 sequence
+    it wrote: never the clipboard of the user. The environment has no
+    display and no tmux unless a test sets them."""
+
+    OSC52 = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07")
+
+    def spawn(self, rows=24, columns=80):
+        pid, master = super().spawn(rows, columns)
+        self.output = b""
+        feed = self.screen.feed
+
+        def record(data):
+            self.output += data
+            feed(data)
+
+        self.screen.feed = record
+        return pid, master
+
+    def configure_clipboard(self, timeout):
+        self.configure(f"[clipboard]\ntimeout = {timeout}\n")
+
+    def clipboard(self):
+        found = self.OSC52.findall(self.output)
+        return base64.b64decode(found[-1]).decode() if found else None
+
+    def wait_clipboard(self, pid, master, want, timeout=5):
+        end = time.monotonic() + timeout
+        while self.clipboard() != want and time.monotonic() < end:
+            self.still_running(pid, master, 0.1)
+        self.assertEqual(self.clipboard(), want)
+
+    def setenv(self, **values):
+        """Adds values to the environment of the interfaces of the test."""
+        saved = dict(KEYRING.env)
+        KEYRING.env.update(values)
+        self.addCleanup(lambda: (KEYRING.env.clear(), KEYRING.env.update(saved)))
+
+
+class ClipboardTests(TerminalClipboard, Pty):
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(ENTRIES)
+
+    def copy_github(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"\x1bOB\r")
+        self.read_until(master, b"user: octo")
+        os.write(master, b"c")
+        self.read_until(master, b"Copied the password of web/github")
+        self.assertEqual(self.clipboard(), "gh-pass-42")
+        return pid, master
+
+    def test_copies_the_password_and_clears_it_after_the_timeout(self):
+        self.configure_clipboard(1)
+        pid, master = self.copy_github()
+        self.read_until(master, b"cleared in 1 s")
+        self.wait_clipboard(pid, master, "")
+        self.read_until(master, b"Clipboard cleared")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_quitting_before_the_timeout_clears_it(self):
+        pid, master = self.copy_github()
+        self.read_until(master, b"cleared in 45 s")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        self.assertEqual(self.clipboard(), "")
+
+    def test_a_timeout_of_zero_never_clears(self):
+        self.configure_clipboard(0)
+        pid, master = self.copy_github()
+        self.assertTrue(self.still_running(pid, master, 1.5))
+        self.assertEqual(self.clipboard(), "gh-pass-42")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        self.assertEqual(self.clipboard(), "gh-pass-42")
+
+    def test_copies_from_the_list(self):
+        self.configure_clipboard(0)
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"c")
+        self.read_until(master, b"Copied the password of email/alice")
+        self.assertEqual(self.clipboard(), "s3cr3t-mail")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_in_tmux_only_through_its_passthrough(self):
+        self.setenv(TMUX="/nonexistent/tmux-test,1,0", TMUX_PANE="%0")
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"c")
+        encoded = base64.b64encode(b"s3cr3t-mail")
+        self.read_until(master, b"\x1bPtmux;\x1b\x1b]52;c;" + encoded
+                        + b"\x07\x1b\\")
+        # Never the plain form, which tmux would keep in a buffer.
+        self.assertNotIn(b"\x1b]52;c;" + encoded, self.output.replace(
+            b"\x1bPtmux;\x1b\x1b]52;c;" + encoded, b""))
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        # Quitting clears it, through the passthrough too.
+        self.assertIn(b"\x1bPtmux;\x1b\x1b]52;c;\x07\x1b\\", self.output)
+        self.assertNotIn(b"\x1b]52;c;\x07", self.output.replace(
+            b"\x1bPtmux;\x1b\x1b]52;c;\x07", b""))
+
+    def test_a_display_without_a_clipboard_is_skipped(self):
+        # A Wayland display that does not exist: the terminal still gets it.
+        self.setenv(WAYLAND_DISPLAY=os.path.join(self.home.name, "none"),
+                    XDG_RUNTIME_DIR=self.home.name)
+        pid, master = self.copy_github()
+        self.assertTrue(self.still_running(pid, master))
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
 
 
 if __name__ == "__main__":
