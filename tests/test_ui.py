@@ -4,10 +4,12 @@
 
 """Drive the pass-gpd interface in a pseudo-terminal: python3 test_ui.py BINARY."""
 
+import codecs
 import fcntl
 import os
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -21,10 +23,252 @@ VERSION = subprocess.run([BINARY, "--version"], capture_output=True,
                          check=True).stdout.strip()
 
 
-class UiTests(unittest.TestCase):
+class Screen:
+    """Just enough of a terminal to know what is on the screen: the text of
+    the cells, without the colours."""
+
+    def __init__(self, rows, columns):
+        self.rows, self.columns = rows, columns
+        self.grid = [[" "] * columns for _ in range(rows)]
+        self.y = self.x = 0
+        self.top, self.bottom = 0, rows - 1
+        self.saved = (0, 0)
+        self.last = " "
+        self.state, self.sequence = "text", ""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def text(self):
+        return "\n".join("".join(row) for row in self.grid)
+
+    def blank(self):
+        return [" "] * self.columns
+
+    def scroll_up(self, n=1, top=None):
+        top = self.top if top is None else top
+        for _ in range(n):
+            del self.grid[top]
+            self.grid.insert(self.bottom, self.blank())
+
+    def scroll_down(self, n=1, top=None):
+        top = self.top if top is None else top
+        for _ in range(n):
+            del self.grid[self.bottom]
+            self.grid.insert(top, self.blank())
+
+    def linefeed(self):
+        if self.y == self.bottom:
+            self.scroll_up()
+        elif self.y < self.rows - 1:
+            self.y += 1
+
+    def put(self, char):
+        if self.x >= self.columns:
+            self.x = 0
+            self.linefeed()
+        self.grid[self.y][self.x] = char
+        self.last = char
+        self.x += 1
+
+    def feed(self, data):
+        for char in self.decoder.decode(data):
+            getattr(self, "on_" + self.state)(char)
+
+    def on_text(self, c):
+        if c == "\x1b":
+            self.state = "escape"
+        elif c == "\r":
+            self.x = 0
+        elif c == "\n":
+            self.linefeed()
+        elif c == "\b":
+            self.x = max(0, min(self.x, self.columns) - 1)
+        elif c == "\t":
+            self.x = min(self.columns - 1, (self.x // 8 + 1) * 8)
+        elif c >= " ":
+            self.put(c)
+
+    def on_escape(self, c):
+        self.state, self.sequence = "text", ""
+        if c == "[":
+            self.state = "csi"
+        elif c == "]":
+            self.state = "osc"
+        elif c in "()*+":
+            self.state = "charset"
+        elif c == "M":
+            if self.y == self.top:
+                self.scroll_down()
+            elif self.y > 0:
+                self.y -= 1
+        elif c == "7":
+            self.saved = (self.y, self.x)
+        elif c == "8":
+            self.y, self.x = self.saved
+
+    def on_charset(self, c):
+        self.state = "text"
+
+    def on_osc(self, c):
+        if c == "\x07":
+            self.state = "text"
+        elif c == "\x1b":
+            self.state = "escape"
+
+    def on_csi(self, c):
+        if not "\x40" <= c <= "\x7e":
+            self.sequence += c
+            return
+        self.state = "text"
+        private = self.sequence[:1] in ("?", ">", "<", "=")
+        fields = (self.sequence[1:] if private else self.sequence).split(";")
+        args = [int(f) if f.isdigit() else 0 for f in fields]
+        self.sequence = ""
+        if private:
+            return
+        n = max(1, args[0])
+        x = min(self.x, self.columns - 1)
+        row = self.grid[self.y]
+        if c in "Hf":
+            self.y = min(self.rows - 1, max(1, args[0]) - 1)
+            self.x = min(self.columns - 1, max(1, args[1] if len(args) > 1 else 1) - 1)
+        elif c == "d":
+            self.y = min(self.rows - 1, n - 1)
+        elif c in "G`":
+            self.x = min(self.columns - 1, n - 1)
+        elif c == "A":
+            self.y = max(0, self.y - n)
+        elif c == "B":
+            self.y = min(self.rows - 1, self.y + n)
+        elif c == "C":
+            self.x = min(self.columns - 1, x + n)
+        elif c == "D":
+            self.x = max(0, x - n)
+        elif c == "K":
+            if args[0] == 0:
+                row[x:] = [" "] * (self.columns - x)
+            elif args[0] == 1:
+                row[:x + 1] = [" "] * (x + 1)
+            else:
+                self.grid[self.y] = self.blank()
+        elif c == "J":
+            if args[0] == 0:
+                row[x:] = [" "] * (self.columns - x)
+                for y in range(self.y + 1, self.rows):
+                    self.grid[y] = self.blank()
+            elif args[0] == 1:
+                for y in range(self.y):
+                    self.grid[y] = self.blank()
+                row[:x + 1] = [" "] * (x + 1)
+            else:
+                self.grid = [self.blank() for _ in range(self.rows)]
+        elif c == "r":
+            self.top = max(1, args[0]) - 1
+            self.bottom = (args[1] if len(args) > 1 and args[1] else self.rows) - 1
+            self.y = self.x = 0
+        elif c == "L":
+            if self.top <= self.y <= self.bottom:
+                self.scroll_down(n, self.y)
+        elif c == "M":
+            if self.top <= self.y <= self.bottom:
+                self.scroll_up(n, self.y)
+        elif c == "S":
+            self.scroll_up(n)
+        elif c == "T":
+            self.scroll_down(n)
+        elif c == "@":
+            row[x:] = ([" "] * n + row[x:])[:self.columns - x]
+        elif c == "P":
+            row[x:] = (row[x + n:] + [" "] * n)[:self.columns - x]
+        elif c == "X":
+            row[x:x + n] = [" "] * len(row[x:x + n])
+        elif c == "b":
+            for _ in range(n):
+                self.put(self.last)
+
+
+def quiet(*args, env, **kwargs):
+    return subprocess.run(args, env=env, check=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          **kwargs)
+
+
+class Keyring:
+    """A temporary GNUPGHOME with an unprotected key, whose agent never shows a
+    pinentry of its own; never the user's keyring."""
+
+    def __init__(self):
+        self.root = tempfile.mkdtemp(prefix="pass-gpd-ui-")
+        self.gnupg = os.path.join(self.root, "gnupg")
+        os.mkdir(self.gnupg, 0o700)
+        with open(os.path.join(self.gnupg, "gpg-agent.conf"), "w") as f:
+            f.write("allow-loopback-pinentry\npinentry-program /bin/false\n")
+        self.env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": self.root,
+            "GNUPGHOME": self.gnupg,
+            "GPG_TTY": "/dev/null",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": self.root,
+        }
+        quiet("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+              "--quick-gen-key", "Alice <alice@example.org>", "default", "default",
+              "never", env=self.env)
+
+    def store(self, entries, git=True):
+        """A new store holding entries ({name: text}) encrypted for the key."""
+        store = tempfile.mkdtemp(prefix="store-", dir=self.root)
+        with open(os.path.join(store, ".gpg-id"), "w") as f:
+            f.write("alice@example.org\n")
+        for name, text in entries.items():
+            path = os.path.join(store, name + ".gpg")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.encrypt(text, path)
+        if git:
+            quiet("git", "-C", store, "init", "-q", env=self.env)
+        return store
+
+    def encrypt(self, text, path):
+        subprocess.run(["gpg", "--batch", "--yes", "--trust-model", "always", "-e",
+                        "-r", "alice@example.org", "-o", path], input=text.encode(),
+                       env=self.env, check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+
+    def decrypt(self, path):
+        return subprocess.run(["gpg", "--batch", "-q", "-d", path], env=self.env,
+                              check=True, capture_output=True).stdout.decode()
+
+    def close(self):
+        subprocess.run(["gpgconf", "--homedir", self.gnupg, "--kill", "all"],
+                       env=self.env, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+KEYRING = None
+
+
+def setUpModule():
+    global KEYRING
+    KEYRING = Keyring()
+
+
+def tearDownModule():
+    KEYRING.close()
+
+
+ENTRIES = {
+    "email/alice": "s3cr3t-mail\nlogin: alice\nurl: https://mail.example.org\n",
+    "web/github": "gh-pass-42\nuser: octo\n",
+    "web/gitlab": "gl-pass-7\n",
+}
+
+
+class Pty(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
+        self.store = os.path.join(self.home.name, "no-store")
 
     def configure(self, text):
         folder = os.path.join(self.home.name, "pass-gpd")
@@ -33,11 +277,13 @@ class UiTests(unittest.TestCase):
             f.write(text)
 
     def spawn(self, rows=24, columns=80):
+        self.screen = Screen(rows, columns)
         pid, master = pty.fork()
         if pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-            env = dict(os.environ, TERM="xterm-256color", LC_ALL="C.UTF-8",
-                       XDG_CONFIG_HOME=self.home.name)
+            env = dict(KEYRING.env, TERM="xterm-256color", LC_ALL="C.UTF-8",
+                       XDG_CONFIG_HOME=self.home.name,
+                       PASSWORD_STORE_DIR=self.store)
             os.execve(BINARY, [BINARY], env)
         self.addCleanup(self.reap, pid, master)
         return pid, master
@@ -50,12 +296,17 @@ class UiTests(unittest.TestCase):
             pass
         os.close(master)
 
+    def shown(self):
+        """The text on the screen of the last interface spawned."""
+        return self.screen.text().encode()
+
     def read_until(self, master, needle, timeout=10):
+        """Reads until needle is on the screen or in the output read now."""
         data, end = b"", time.monotonic() + timeout
-        while needle not in data:
+        while needle not in data and needle not in self.shown():
             left = end - time.monotonic()
             if left <= 0:
-                self.fail(f"{needle!r} not shown; got {data[-400:]!r}")
+                self.fail(f"{needle!r} not shown; screen:\n{self.screen.text()}")
             ready, _, _ = select.select([master], [], [], left)
             if not ready:
                 continue
@@ -66,7 +317,8 @@ class UiTests(unittest.TestCase):
             if not chunk:
                 break
             data += chunk
-        self.assertIn(needle, data)
+            self.screen.feed(chunk)
+        self.assertTrue(needle in data or needle in self.shown())
         return data
 
     def wait_exit(self, pid, master, timeout=10):
@@ -74,7 +326,7 @@ class UiTests(unittest.TestCase):
         while time.monotonic() < end:
             if select.select([master], [], [], 0.05)[0]:
                 try:
-                    os.read(master, 4096)
+                    self.screen.feed(os.read(master, 4096))
                 except OSError:
                     pass
             done, status = os.waitpid(pid, os.WNOHANG)
@@ -82,6 +334,30 @@ class UiTests(unittest.TestCase):
                 return os.waitstatus_to_exitcode(status)
         self.fail("the interface did not exit")
 
+    def open_help(self, key=b"\x1bOP"):
+        pid, master = self.spawn()
+        self.read_until(master, VERSION)
+        os.write(master, key)
+        self.read_until(master, b"shortcuts")
+        return pid, master
+
+    def still_running(self, pid, master, delay=0.3):
+        end = time.monotonic() + delay
+        while time.monotonic() < end:
+            if select.select([master], [], [], 0.05)[0]:
+                self.screen.feed(os.read(master, 4096))
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                return False
+        return True
+
+    def close_and_quit(self, pid, master, closing):
+        os.write(master, closing)
+        time.sleep(0.2)  # past the escape delay
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+class UiTests(Pty):
     def test_shows_the_bars_and_quits_on_q(self):
         pid, master = self.spawn()
         self.read_until(master, VERSION)
@@ -90,8 +366,8 @@ class UiTests(unittest.TestCase):
 
     def test_the_header_shows_a_padlock_and_its_divider(self):
         pid, master = self.spawn()
-        shown = self.read_until(master, "\ue0b0".encode())
-        self.assertIn("\uf023".encode(), shown)
+        self.read_until(master, "\ue0b0".encode())
+        self.read_until(master, "\uf023".encode())
         os.write(master, b"q")
         self.assertEqual(self.wait_exit(pid, master), 0)
 
@@ -105,28 +381,6 @@ class UiTests(unittest.TestCase):
         result = subprocess.run([BINARY], stdin=subprocess.DEVNULL, capture_output=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"an interactive terminal is required", result.stderr)
-
-    def open_help(self, key=b"\x1bOP"):
-        pid, master = self.spawn()
-        self.read_until(master, VERSION)
-        os.write(master, key)
-        self.read_until(master, b"shortcuts")
-        return pid, master
-
-    def still_running(self, pid, master, delay=0.3):
-        end = time.monotonic() + delay
-        while time.monotonic() < end:
-            if select.select([master], [], [], 0.05)[0]:
-                os.read(master, 4096)
-            if os.waitpid(pid, os.WNOHANG)[0]:
-                return False
-        return True
-
-    def close_and_quit(self, pid, master, closing):
-        os.write(master, closing)
-        time.sleep(0.2)  # past the escape delay
-        os.write(master, b"q")
-        self.assertEqual(self.wait_exit(pid, master), 0)
 
     def test_f1_opens_the_shortcuts_and_esc_closes_them(self):
         pid, master = self.open_help()
@@ -166,6 +420,92 @@ class UiTests(unittest.TestCase):
         self.configure("[colours]\n")
         pid, master = self.spawn()
         self.read_until(master, b"colours: unknown configuration table")
+        self.assertEqual(self.wait_exit(pid, master), 1)
+
+
+    def test_a_missing_store_tells_how_to_create_one(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"No password store at")
+        self.read_until(master, b"pass init")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+class StoreTests(Pty):
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(ENTRIES)
+
+    def test_lists_the_entries_in_order(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        shown = self.shown()
+        self.assertLess(shown.index(b"email/alice"), shown.index(b"web/github"))
+        self.assertLess(shown.index(b"web/github"), shown.index(b"web/gitlab"))
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_filter_narrows_the_list_and_esc_clears_it(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"/lab")
+        self.read_until(master, b"1/3")
+        os.write(master, b"\r")
+        self.read_until(master, b"web/gitlab")
+        # Enter left the filter: q quits again only after Esc cleared it.
+        os.write(master, b"\x1b")
+        self.read_until(master, b"3/3")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_q_in_the_filter_is_typed(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"/q")
+        self.read_until(master, b"0/3")
+        self.assertTrue(self.still_running(pid, master))
+        os.write(master, b"\x1b")
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_enter_opens_an_entry_with_its_password_hidden(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"\x1bOB\r")  # Down, Enter: web/github
+        self.read_until(master, b"user: octo")
+        self.read_until(master, b"Password")
+        self.assertNotIn(b"gh-pass-42", self.shown())
+        os.write(master, b"r")
+        self.read_until(master, b"gh-pass-42")
+        os.write(master, b"\x1b")
+        self.read_until(master, b"3/3")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_a_click_selects_and_a_second_click_opens(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        click = b"\x1b[<0;5;4M\x1b[<0;5;4m"  # row 4: the third entry
+        os.write(master, click)
+        time.sleep(0.2)
+        os.write(master, click)
+        self.read_until(master, b"web/gitlab")
+        self.read_until(master, b"Password")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_an_empty_store(self):
+        self.store = KEYRING.store({})
+        pid, master = self.spawn()
+        self.read_until(master, b"The store is empty")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_a_bad_pinentry_setting_stops_before_the_interface(self):
+        self.configure('[gpg]\npinentry = "tty"\n')
+        pid, master = self.spawn()
+        self.read_until(master, b'pinentry: expected "internal" or "gpg"')
         self.assertEqual(self.wait_exit(pid, master), 1)
 
 

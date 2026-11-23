@@ -62,6 +62,27 @@ static void test_defaults(void)
 	CHECK(strcmp(c.bindings[PASS_GPD_ACT_HELP].label, "F1 / ?") == 0);
 	CHECK(strcmp(c.bindings[PASS_GPD_ACT_QUIT].label, "q / Ctrl+Q") == 0);
 	CHECK(c.foreground == -1 && c.background == -1);
+	CHECK(pass_gpd_config_action(&c, '\n') == PASS_GPD_ACT_OPEN);
+	CHECK(pass_gpd_config_action(&c, '\r') == PASS_GPD_ACT_OPEN);
+	CHECK(pass_gpd_config_action(&c, '/') == PASS_GPD_ACT_FILTER);
+	CHECK(pass_gpd_config_action(&c, 'r') == PASS_GPD_ACT_REVEAL);
+	CHECK(strcmp(pass_gpd_config_action_name(PASS_GPD_ACT_REVEAL),
+		     "reveal") == 0);
+	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_INTERNAL);
+}
+
+static void test_gpg(void)
+{
+	pass_gpd_config c;
+	char error[256] = "";
+
+	CHECK(load("[gpg]\npinentry = \"gpg\"\n", &c, error, sizeof(error)));
+	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_GPG);
+	CHECK(
+	    load("[gpg]\npinentry = \"internal\"\n", &c, error, sizeof(error)));
+	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_INTERNAL);
+	CHECK(load("[gpg]\n", &c, error, sizeof(error)));
+	CHECK(c.pinentry == PASS_GPD_GPG_PINENTRY_INTERNAL);
 }
 
 static void test_missing_file(void)
@@ -113,6 +134,14 @@ static void test_errors(void)
 	    {"[theme]\nbar = \"#12345\"\n", "bar: expected -1..255"},
 	    {"[theme]\nglow = 1\n", "glow: unknown theme color"},
 	    {"[colours]\n", "colours: unknown configuration table"},
+	    {"[gpg]\npinentry = \"curses\"\n",
+	     "pinentry: expected \"internal\" or \"gpg\""},
+	    {"[gpg]\npinentry = 1\n",
+	     "pinentry: expected \"internal\" or \"gpg\""},
+	    {"[gpg]\nagent = \"x\"\n", "agent: unknown gpg option"},
+	    {"gpg = 1\n", "gpg: expected a table"},
+	    {"[keybindings]\nreveal = \"q\"\n",
+	     "keybindings: conflict between quit and reveal"},
 	    {"[keybindings\n", path},
 	};
 
@@ -142,6 +171,7 @@ static void test_dump_is_valid(void)
 	pass_gpd_config_default(&defaults);
 	CHECK(memcmp(c.bindings, defaults.bindings, sizeof(c.bindings)) == 0);
 	CHECK(memcmp(&c.palette, &defaults.palette, sizeof(c.palette)) == 0);
+	CHECK(c.pinentry == defaults.pinentry);
 }
 
 int main(void)
@@ -156,6 +186,7 @@ int main(void)
 	test_defaults();
 	test_missing_file();
 	test_overrides();
+	test_gpg();
 	test_errors();
 	test_dump_is_valid();
 	unlink(path);

@@ -57,6 +57,42 @@ static void test_open(void)
 	CHECK(ctui_helpview_lines(&help.view) > 0);
 }
 
+/* The keys listed for description, or NULL. */
+static const char *keys_of(const pass_gpd_help *help, const char *description)
+{
+	for (size_t g = 0; g < help->view.group_count; g++)
+		for (size_t i = 0; i < help->view.groups[g].count; i++)
+			if (!strcmp(help->view.groups[g].entries[i].description,
+				    description))
+				return help->view.groups[g].entries[i].keys;
+	return NULL;
+}
+
+static bool lists(const pass_gpd_help *help, const char *description,
+		  const char *keys)
+{
+	const char *found = keys_of(help, description);
+
+	if (!found || strcmp(found, keys) != 0) {
+		fprintf(stderr, "  %s: %s\n", description,
+			found ? found : "missing");
+		return false;
+	}
+	return true;
+}
+
+static void test_store_shortcuts(void)
+{
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Open the selected entry", "Enter"));
+	CHECK(lists(&help, "Filter the entries", "/"));
+	CHECK(lists(&help, "Clear the filter", "Esc"));
+	CHECK(lists(&help, "Show or hide the password", "r"));
+	CHECK(lists(&help, "Back to the entries", "Esc"));
+}
+
 static void test_closing_keys(void)
 {
 	const int keys[] = {ESC, '\n', 'q', '?', KEY_F(1)};
@@ -153,6 +189,7 @@ int main(int argc, char **argv)
 	test_other_clicks_and_wheel_keep_it_open();
 	test_bound_shortcuts();
 	test_closed_dialog_ignores_events();
+	test_store_shortcuts();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;
