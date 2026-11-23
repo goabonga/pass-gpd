@@ -24,6 +24,10 @@ GPGME_CFLAGS = $(shell $(PKG_CONFIG) --cflags gpgme gpg-error)
 GPGME_LIBS = $(shell $(PKG_CONFIG) --libs gpgme gpg-error)
 CPPFLAGS += $(GPGME_CFLAGS)
 LDLIBS  += $(GPGME_LIBS)
+GIT2_CFLAGS = $(shell $(PKG_CONFIG) --cflags libgit2)
+GIT2_LIBS = $(shell $(PKG_CONFIG) --libs libgit2)
+CPPFLAGS += $(GIT2_CFLAGS)
+LDLIBS  += $(GIT2_LIBS)
 # The C++ runtime of the toml11 bridge, for the programs linked by $(CC).
 CXXLIBS ?= -lstdc++
 CFLAGS  ?= -O2
@@ -43,6 +47,7 @@ LIB_OBJ += $(BUILD)/otp.o
 LIB_OBJ += $(BUILD)/qr.o $(BUILD)/share.o
 LIB_OBJ += $(BUILD)/store.o
 LIB_OBJ += $(BUILD)/gpg.o
+LIB_OBJ += $(BUILD)/git.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
