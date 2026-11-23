@@ -20,6 +20,10 @@ QRENCODE_CFLAGS = $(shell $(PKG_CONFIG) --cflags libqrencode)
 QRENCODE_LIBS = $(shell $(PKG_CONFIG) --libs libqrencode)
 CPPFLAGS += $(QRENCODE_CFLAGS)
 LDLIBS += $(QRENCODE_LIBS)
+GPGME_CFLAGS = $(shell $(PKG_CONFIG) --cflags gpgme gpg-error)
+GPGME_LIBS = $(shell $(PKG_CONFIG) --libs gpgme gpg-error)
+CPPFLAGS += $(GPGME_CFLAGS)
+LDLIBS  += $(GPGME_LIBS)
 # The C++ runtime of the toml11 bridge, for the programs linked by $(CC).
 CXXLIBS ?= -lstdc++
 CFLAGS  ?= -O2
@@ -38,6 +42,7 @@ LIB_OBJ := $(BUILD)/cli.o $(BUILD)/config.o $(BUILD)/help.o $(BUILD)/ui.o \
 LIB_OBJ += $(BUILD)/otp.o
 LIB_OBJ += $(BUILD)/qr.o $(BUILD)/share.o
 LIB_OBJ += $(BUILD)/store.o
+LIB_OBJ += $(BUILD)/gpg.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
