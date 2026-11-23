@@ -232,7 +232,7 @@ jobs:
           version=${TAG#v}
           name="pass-gpd-${version}-linux-x86_64"
           mkdir -p "dist/${name}"
-          cp build/pass-gpd LICENSE README.md "dist/${name}/"
+          cp build/pass-gpd doc/pass-gpd.1 LICENSE README.md "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "$name"
           rm -rf "dist/${name}"
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
