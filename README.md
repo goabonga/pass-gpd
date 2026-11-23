@@ -9,8 +9,9 @@ A terminal password and OTP manager compatible with the pass password store.
 ## Requirements
 
 - a C11 compiler (gcc or clang) and a C++11 compiler (g++ or clang++);
-- [ctui](https://github.com/goabonga/ctui) >= 0.2.0, ncursesw, json-c and
-  toml11, found with `pkg-config`;
+- [ctui](https://github.com/goabonga/ctui) >= 0.2.0, ncursesw, json-c,
+  toml11, gpgme, libgcrypt and libqrencode, found with `pkg-config`;
+- GnuPG (`gpg` and `gpg-agent`) at run time, with the keys of the store;
 - Python 3 for the interface tests.
 
 ## Usage
@@ -23,6 +24,17 @@ pass-gpd --dump-config
 pass-gpd --check-config
 ```
 
+pass-gpd opens the password store of `pass`: `$PASSWORD_STORE_DIR`, or
+`~/.password-store`. It lists the entries of the store, sorted like
+`pass ls`; type `/` and a few words to show only the entries whose name
+contains all of them (the case is ignored). Opening an entry decrypts it
+with GnuPG: the first line, the password, stays hidden until it is
+revealed, and the other lines of the entry are shown below it. When the
+store does not exist, pass-gpd says so and how to create it.
+
+pass-gpd forbids core dumps and the tracing of its process, so that
+decrypted secrets never reach the disk.
+
 ## Keys
 
 | Default keys | Action |
@@ -30,6 +42,11 @@ pass-gpd --check-config
 | `F1`, `?` | show the keyboard shortcuts |
 | `Esc` | close the keyboard shortcuts |
 | `q`, `Ctrl+Q` | quit |
+| `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End` | select an entry |
+| `Enter` | open the selected entry (a click on the selected entry too) |
+| `/` | filter the entries; `Enter` keeps the filter, `Esc` clears it |
+| `Esc` | clear the filter; in an entry, go back to the entries |
+| `r` | in an entry, show or hide the password |
 
 The keys can be changed in the [configuration](#configuration).
 
@@ -45,10 +62,11 @@ pass-gpd --dump-config > ~/.config/pass-gpd/config.toml   # start from the defau
 pass-gpd --check-config                                    # validate the file
 ```
 
-`[keybindings]` binds each action (`help`, `quit`) to a shortcut or to a list
-of up to four: a printable character (`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1`
-to `F24`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`,
-`Enter`, `Tab`, `Space`, `Backspace` or `Delete`. An empty list disables an
+`[keybindings]` binds each action (`help`, `quit`, `open`, `filter`,
+`reveal`) to a shortcut or to a list of up to four: a printable character
+(`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1` to `F24`, `Up`, `Down`, `Left`,
+`Right`, `Home`, `End`, `PageUp`, `PageDown`, `Enter`, `Tab`, `Space`,
+`Backspace` or `Delete`. An empty list disables an
 action, except `quit`; a key cannot be bound to two actions.
 
 `[theme]` sets the colours (`foreground`, `background`, `bar`, `dark`, `soft`,
@@ -56,6 +74,9 @@ action, except `quit`; a key cannot be bound to two actions.
 `yellow_bright`, `red_bright`, `accent`, `cyan`, `black`), each as an
 xterm-256 index (`-1` is the terminal default), a colour name (`red`,
 `bright_blue`, `default`) or `#RRGGBB`.
+
+`[gpg]` sets `pinentry`: `"internal"` (the default) or `"gpg"`, which lets
+`gpg-agent` ask the passphrase of the key with its own pinentry.
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.

@@ -2,6 +2,9 @@
 [keybindings]
 help = ["F1", "?"]
 quit = ["q", "Ctrl+Q"]
+open = ["Enter"]
+filter = ["/"]
+reveal = ["r"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]
@@ -22,3 +25,7 @@ red_bright = 196
 accent = 75
 cyan = 80
 black = 16
+
+[gpg]
+# "internal" asks the passphrase in pass-gpd, "gpg" uses the pinentry of gpg-agent
+pinentry = "internal"
