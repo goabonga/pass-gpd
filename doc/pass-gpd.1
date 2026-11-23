@@ -30,6 +30,18 @@ entry decrypts it with GnuPG: its first line, the password, stays hidden
 until it is revealed, and its other lines are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
 .PP
+The store can be changed like with
+.BR pass :
+adding an entry asks its name (folders are created as needed), then its
+password, typed twice, or nothing to generate one (\fB[generate]\fR, from
+the kernel's random generator, like \fBpass generate\fR); editing changes
+the whole text of the entry; renaming or moving it re-encrypts it when the
+keys of its new folder differ, like \fBpass mv\fR; deleting it asks
+first, like \fBpass rm\fR. An existing entry is replaced only after
+asking. Entries are written to a temporary file that replaces the old one
+only once complete, and encrypted for the keys of the nearest
+\fB.gpg\-id\fR (or \fB$PASSWORD_STORE_KEY\fR).
+.PP
 Like
 .BR pass ,
 pass-gpd records every change of the store in its git repository, with
@@ -108,6 +120,21 @@ Copy the password of the open or selected entry.
 .BR y ", " n
 Answer a question; \fBEsc\fR or a click on the close button answers no.
 .TP
+.B a
+Add an entry.
+.TP
+.B e
+Edit the open or selected entry.
+.TP
+.B m
+Rename or move the open or selected entry.
+.TP
+.B d
+Delete the open or selected entry.
+.TP
+.BR Ctrl+S ", " Esc
+In the editor, save or drop the changes.
+.TP
 .BR Enter ", " Esc
 In the passphrase field, give or cancel the passphrase; a click on the
 close button cancels it too.
@@ -144,7 +171,8 @@ pass-gpd \-\-check\-config
 .TP
 \fB[keybindings]\fR
 Binds each action (\fBhelp\fR, \fBquit\fR, \fBopen\fR, \fBfilter\fR,
-\fBreveal\fR, \fBcopy\fR) to a shortcut or to a list of up
+\fBreveal\fR, \fBcopy\fR, \fBadd\fR, \fBedit\fR, \fBrename\fR,
+\fBdelete\fR, \fBsave\fR) to a shortcut or to a list of up
 to four: a printable character (\fBq\fR, \fB?\fR), \fBCtrl+A\fR to
 \fBCtrl+Z\fR, \fBF1\fR to \fBF24\fR, \fBUp\fR, \fBDown\fR, \fBLeft\fR,
 \fBRight\fR, \fBHome\fR, \fBEnd\fR, \fBPageUp\fR, \fBPageDown\fR,
@@ -174,6 +202,11 @@ Sets \fBtimeout\fR, the seconds before a copied secret is cleared
 Sets \fBenabled\fR (\fBtrue\fR by default): \fBfalse\fR neither records
 the changes in git nor offers to create the repository, nor makes one with
 \fB\-\-init\fR.
+.TP
+\fB[generate]\fR
+Sets the generated passwords: \fBlength\fR (\fB25\fR by default,
+\fB1\fR to \fB1024\fR) and \fBsymbols\fR (\fBtrue\fR by default;
+\fBfalse\fR keeps letters and digits only).
 .SH "EXIT STATUS"
 .TP
 .B 0
@@ -190,6 +223,10 @@ printed on the standard error.
 .TP
 .B PASSWORD_STORE_DIR
 The password store; \fB~/.password\-store\fR when unset.
+.TP
+.B PASSWORD_STORE_KEY
+The keys new entries are encrypted for, instead of those of
+\fB.gpg\-id\fR.
 .TP
 .B GNUPGHOME
 The GnuPG home folder of the keys; \fB~/.gnupg\fR when unset.
