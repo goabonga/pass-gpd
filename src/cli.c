@@ -19,7 +19,8 @@ int pass_gpd_cli(int argc, char **argv, FILE *out, FILE *err)
 	    (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
 		fputs(usage, out);
 		fputs("\nA terminal password and OTP manager compatible with "
-		      "the pass password store.\nq or Ctrl+Q quits.\n",
+		      "the pass password store.\nF1 or ? shows the shortcuts; "
+		      "q or Ctrl+Q quits.\n",
 		      out);
 		return 0;
 	}

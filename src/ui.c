@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
+#include "help.h"
 #include "pass-gpd.h"
 
 #include <ctui/statusbar.h>
@@ -31,7 +32,7 @@ static void draw_brand(const char *lock)
 				 ctui_tone_background(CTUI_TONE_BAR)));
 }
 
-static void draw(void)
+static void draw(const pass_gpd_help *help)
 {
 	bool unicode = ctui_theme_unicode();
 	/* The trailing space keeps the cell of the divider. */
@@ -48,20 +49,39 @@ static void draw(void)
 	}
 	if (LINES > 1)
 		ctui_statusbar_draw(LINES - 1, left, 1, right, 1);
+	pass_gpd_help_draw(help);
 	refresh();
+}
+
+static void mouse(pass_gpd_help *help)
+{
+	MEVENT event;
+
+	/* One KEY_MOUSE can stand for several queued events. */
+	while (getmouse(&event) == OK)
+		pass_gpd_help_mouse(help, event.y, event.x, event.bstate, LINES,
+				    COLS);
 }
 
 static int loop(void)
 {
+	pass_gpd_help help = {0};
+
 	for (;;) {
-		draw();
+		draw(&help);
 		int key = getch();
 		if (key == ERR)
 			return 1;
-		if (key == 'q' || key == CTRL_Q)
-			return 0;
 		if (key == KEY_RESIZE)
 			clearok(stdscr, true);
+		else if (key == KEY_MOUSE)
+			mouse(&help);
+		else if (help.open)
+			pass_gpd_help_key(&help, key, LINES, COLS);
+		else if (key == KEY_F(1) || key == '?')
+			pass_gpd_help_open(&help);
+		else if (key == 'q' || key == CTRL_Q)
+			return 0;
 	}
 }
 
@@ -83,6 +103,9 @@ int pass_gpd_run(void)
 	int status = 1;
 	if (ready) {
 		curs_set(0);
+		set_escdelay(25);
+		mouseinterval(0);
+		mousemask(ALL_MOUSE_EVENTS, NULL);
 		ctui_theme_init();
 		status = loop();
 	}
