@@ -17,6 +17,18 @@ pass-gpd \- terminal password and OTP manager compatible with pass
 .SH "DESCRIPTION"
 A terminal password and OTP manager compatible with the pass password store.
 It needs an interactive terminal.
+.PP
+pass-gpd opens the password store of
+.BR pass (1):
+\fB$PASSWORD_STORE_DIR\fR, or \fB~/.password\-store\fR. It lists the
+entries of the store, sorted like \fBpass ls\fR; the filter shows only the
+entries whose name contains every word typed, ignoring the case. Opening an
+entry decrypts it with GnuPG: its first line, the password, stays hidden
+until it is revealed, and its other lines are shown below it. When the
+store does not exist, pass-gpd says so and how to create it.
+.PP
+pass-gpd forbids core dumps and the tracing of its process, so that
+decrypted secrets never reach the disk.
 .SH "KEYS"
 The default keys; the configuration can change them.
 .TP
@@ -28,6 +40,21 @@ Close the keyboard shortcuts.
 .TP
 .BR q ", " Ctrl+Q
 Quit.
+.TP
+.BR Up ", " Down ", " PageUp ", " PageDown ", " Home ", " End
+Select an entry.
+.TP
+.B Enter
+Open the selected entry; a click on the selected entry opens it too.
+.TP
+.B /
+Filter the entries: \fBEnter\fR keeps the filter, \fBEsc\fR clears it.
+.TP
+.B Esc
+Clear the filter; in an entry, go back to the entries.
+.TP
+.B r
+In an entry, show or hide the password.
 .SH "OPTIONS"
 .TP
 .BR \-h ", " \-\-help
@@ -54,7 +81,8 @@ pass-gpd \-\-check\-config
 .EE
 .TP
 \fB[keybindings]\fR
-Binds each action (\fBhelp\fR, \fBquit\fR) to a shortcut or to a list of up
+Binds each action (\fBhelp\fR, \fBquit\fR, \fBopen\fR, \fBfilter\fR,
+\fBreveal\fR) to a shortcut or to a list of up
 to four: a printable character (\fBq\fR, \fB?\fR), \fBCtrl+A\fR to
 \fBCtrl+Z\fR, \fBF1\fR to \fBF24\fR, \fBUp\fR, \fBDown\fR, \fBLeft\fR,
 \fBRight\fR, \fBHome\fR, \fBEnd\fR, \fBPageUp\fR, \fBPageDown\fR,
@@ -70,6 +98,11 @@ Sets the colours (\fBforeground\fR, \fBbackground\fR, \fBbar\fR,
 \fBblack\fR), each as an xterm\-256 index (\fB\-1\fR is the terminal
 default), a colour name (\fBred\fR, \fBbright_blue\fR, \fBdefault\fR)
 or \fB#RRGGBB\fR.
+.TP
+\fB[gpg]\fR
+Sets \fBpinentry\fR: \fB"internal"\fR (the default) or \fB"gpg"\fR,
+which lets \fBgpg\-agent\fR ask the passphrase of the key with its own
+pinentry.
 .SH "EXIT STATUS"
 .TP
 .B 0
@@ -83,9 +116,19 @@ configuration is invalid.
 Invalid command line; the usage is printed on the standard error.
 .SH "ENVIRONMENT"
 .TP
+.B PASSWORD_STORE_DIR
+The password store; \fB~/.password\-store\fR when unset.
+.TP
+.B GNUPGHOME
+The GnuPG home folder of the keys; \fB~/.gnupg\fR when unset.
+.TP
 .B XDG_CONFIG_HOME
 The folder of \fBpass-gpd/config.toml\fR; \fB~/.config\fR when unset.
 .SH "FILES"
+.TP
+.B ~/.password\-store
+The password store: one \fB.gpg\fR file per entry, and the keys of each
+folder in its \fB.gpg\-id\fR file.
 .TP
 .B ~/.config/pass-gpd/config.toml
 The configuration; \fBexamples/config.toml\fR in the sources lists every
