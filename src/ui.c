@@ -7,6 +7,7 @@
 #include "gpg.h"
 #include "help.h"
 #include "pass-gpd.h"
+#include "pinentry.h"
 #include "store.h"
 
 #include <ctui/statusbar.h>
@@ -36,6 +37,8 @@ typedef struct app {
 	pass_gpd_gpg gpg;
 	bool has_gpg;
 	pass_gpd_help help;
+	pass_gpd_pinentry *pinentry; /* the open passphrase dialog */
+	bool told_fallback;
 	char message[256];
 	ctui_tone message_tone;
 } app;
@@ -127,6 +130,8 @@ static void draw(app *a)
 	if (LINES > 1)
 		ctui_statusbar_draw(LINES - 1, left, count, right, 1);
 	pass_gpd_help_draw(&a->help);
+	if (a->pinentry)
+		pass_gpd_pinentry_draw(a->pinentry, LINES, COLS);
 	ctui_style_end();
 	refresh();
 }
@@ -143,24 +148,70 @@ static void load_entries(app *a)
 		say(a, CTUI_TONE_BAD, "out of memory");
 }
 
-static void open_entry(app *a, const char *name)
+/* Leaves the screen to a program of the terminal (gpg's pinentry, git),
+ * and takes it back. */
+static void suspend(void)
+{
+	def_prog_mode();
+	endwin();
+}
+
+static void resume(void)
+{
+	reset_prog_mode();
+	clearok(stdscr, true);
+	refresh();
+}
+
+/* Decrypts path; the pinentry of gpg-agent gets the terminal when it is
+ * the one asking. */
+static bool decrypt(app *a, const char *path, pass_gpd_secret *text,
+		    char *error, size_t cap)
+{
+	bool fell_back = pass_gpd_gpg_check_loopback(&a->gpg);
+	bool agent = a->gpg.mode == PASS_GPD_GPG_PINENTRY_GPG;
+
+	if (agent)
+		suspend();
+	bool ok = pass_gpd_gpg_decrypt(&a->gpg, path, text, error, cap);
+	if (agent)
+		resume();
+	else if (a->gpg.fell_back != fell_back)
+		clearok(stdscr, true); /* its pinentry drew over the screen */
+	return ok;
+}
+
+/* Decrypts the entry name into an entry; false with a message. */
+static bool decrypt_entry(app *a, const char *name, pass_gpd_entry *entry)
 {
 	char path[PASS_GPD_STORE_PATH_MAX], error[512];
 	pass_gpd_secret text;
 
 	if (!a->has_gpg) {
 		say(a, CTUI_TONE_BAD, "gpg is not available");
-		return;
+		return false;
 	}
 	if (!pass_gpd_store_path(&a->store, name, path, sizeof(path))) {
 		say(a, CTUI_TONE_BAD, "invalid entry name");
-		return;
+		return false;
 	}
-	if (!pass_gpd_gpg_decrypt(&a->gpg, path, &text, error, sizeof(error))) {
+	bool ok = decrypt(a, path, &text, error, sizeof(error));
+	if (a->gpg.fell_back && !a->told_fallback) {
+		a->told_fallback = true;
+		say(a, CTUI_TONE_BUSY,
+		    "gpg-agent refused the internal pinentry and used its own");
+	}
+	if (!ok) {
 		say(a, CTUI_TONE_BAD, a->gpg.cancelled ? "Cancelled" : error);
-		return;
+		return false;
 	}
-	pass_gpd_entry_open(&a->entry, name, &text);
+	pass_gpd_entry_open(entry, name, &text);
+	return true;
+}
+
+static void open_entry(app *a, const char *name)
+{
+	decrypt_entry(a, name, &a->entry);
 }
 
 static void entry_key(app *a, int key, pass_gpd_action action)
@@ -270,17 +321,44 @@ static int loop(app *a)
 	}
 }
 
-/* The internal pinentry has no dialog yet: every question is cancelled. */
-static bool ask_cancel(void *data, const char *uid_hint, const char *info,
-		       bool previous_was_bad, char *out, size_t cap)
+/* The internal pinentry: asks the passphrase in a dialog over the screen,
+ * until it is given or cancelled. */
+static bool ask_passphrase(void *data, const char *uid_hint, const char *info,
+			   bool previous_was_bad, char *out, size_t cap)
 {
-	(void)data;
-	(void)uid_hint;
+	app *a = data;
+	pass_gpd_pinentry dialog;
+	char label[320];
+	ctui_dialog_result result = CTUI_DIALOG_OPEN;
+
 	(void)info;
-	(void)previous_was_bad;
-	(void)out;
-	(void)cap;
-	return false;
+	pass_gpd_pinentry_describe(uid_hint, label, sizeof(label));
+	pass_gpd_pinentry_open(
+	    &dialog, "Passphrase", label,
+	    previous_was_bad ? "Wrong passphrase, try again." : NULL, out, cap);
+	a->pinentry = &dialog;
+	while (result == CTUI_DIALOG_OPEN) {
+		draw(a);
+		int key = getch();
+		MEVENT event;
+		if (key == ERR) {
+			pass_gpd_pinentry_cancel(&dialog);
+			result = CTUI_DIALOG_CANCELLED;
+		} else if (key == KEY_RESIZE) {
+			clearok(stdscr, true);
+		} else if (key == KEY_MOUSE) {
+			while (result == CTUI_DIALOG_OPEN &&
+			       getmouse(&event) == OK)
+				result = pass_gpd_pinentry_mouse(
+				    &dialog, event.y, event.x, event.bstate,
+				    LINES, COLS);
+		} else {
+			result = pass_gpd_pinentry_key(&dialog, key);
+		}
+	}
+	a->pinentry = NULL;
+	draw(a);
+	return result == CTUI_DIALOG_ACCEPTED;
 }
 
 static void start(app *a)
@@ -291,8 +369,8 @@ static void start(app *a)
 					   sizeof(a->store_error));
 	if (a->has_store)
 		load_entries(a);
-	a->has_gpg = pass_gpd_gpg_init(&a->gpg, a->config->pinentry, ask_cancel,
-				       a, error, sizeof(error));
+	a->has_gpg = pass_gpd_gpg_init(&a->gpg, a->config->pinentry,
+				       ask_passphrase, a, error, sizeof(error));
 	if (!a->has_gpg)
 		say(a, CTUI_TONE_BAD, error);
 }
