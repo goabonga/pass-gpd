@@ -1,7 +1,7 @@
 .\" -*- coding: utf-8 -*-
 .\" SPDX-License-Identifier: MIT
 .\" Copyright (c) 2026 Chris <goabonga@pm.me>
-.TH PASS-GPD 1 "2026-11-23" "pass-gpd" "User Commands"
+.TH PASS-GPD 1 "2026-11-24" "pass-gpd" "User Commands"
 .SH "NAME"
 pass-gpd \- terminal password and OTP manager compatible with pass
 .SH "SYNOPSIS"
@@ -29,6 +29,28 @@ entries whose name contains every word typed, ignoring the case. Opening an
 entry decrypts it with GnuPG: its first line, the password, stays hidden
 until it is revealed, and its other lines are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
+.PP
+When an entry has an \fBotpauth://\fR line (the format of
+.BR pass-otp ),
+its current one-time code is shown under the password, with the seconds it
+stays valid for a time-based (TOTP) code, and the \fBotpauth://\fR URI is
+shown as it is, without revealing the password. An OTP entry, whose first
+line is the \fBotpauth://\fR URI (as \fBpass otp insert\fR writes it), has
+no password: pass-gpd shows its code and its URI, and the copy action
+copies its code. The OTP action copies the code of any entry, like
+\fBpass otp \-c\fR. For a counter-based (HOTP) code, copying makes the
+next code: the counter of the line is incremented in the entry, which is
+re-encrypted and committed.
+.PP
+The add OTP action asks the name of an entry (the open entry by default),
+then its \fBotpauth://\fR URI, typed or pasted in clear and checked when
+it is given; an invalid URI is refused with the reason and can be
+corrected. A new entry holds only the URI, like \fBpass otp insert\fR. In
+an existing entry, the password and the other lines are kept and the URI
+is added as a new line, or replaces its \fBotpauth://\fR line, like
+\fBpass otp append\fR. The change is committed with the messages of
+.BR pass-otp .
+\fBEsc\fR, or a click on the close button, cancels at any step.
 .PP
 The store can be changed like with
 .BR pass :
@@ -115,7 +137,8 @@ Clear the filter; in an entry, go back to the entries.
 In an entry, show or hide the password.
 .TP
 .B c
-Copy the password of the open or selected entry.
+Copy the password of the open or selected entry, or the OTP code of an
+OTP entry.
 .TP
 .BR y ", " n
 Answer a question; \fBEsc\fR or a click on the close button answers no.
@@ -131,6 +154,13 @@ Rename or move the open or selected entry.
 .TP
 .B d
 Delete the open or selected entry.
+.TP
+.B o
+Copy the OTP code of the open or selected entry.
+.TP
+.B A
+Add an OTP entry, or an OTP secret to an entry; \fBEsc\fR or the close
+button cancels.
 .TP
 .BR Ctrl+S ", " Esc
 In the editor, save or drop the changes.
@@ -172,7 +202,7 @@ pass-gpd \-\-check\-config
 \fB[keybindings]\fR
 Binds each action (\fBhelp\fR, \fBquit\fR, \fBopen\fR, \fBfilter\fR,
 \fBreveal\fR, \fBcopy\fR, \fBadd\fR, \fBedit\fR, \fBrename\fR,
-\fBdelete\fR, \fBsave\fR) to a shortcut or to a list of up
+\fBdelete\fR, \fBsave\fR, \fBotp\fR, \fBadd_otp\fR) to a shortcut or to a list of up
 to four: a printable character (\fBq\fR, \fB?\fR), \fBCtrl+A\fR to
 \fBCtrl+Z\fR, \fBF1\fR to \fBF24\fR, \fBUp\fR, \fBDown\fR, \fBLeft\fR,
 \fBRight\fR, \fBHome\fR, \fBEnd\fR, \fBPageUp\fR, \fBPageDown\fR,
