@@ -32,6 +32,8 @@ static const action_spec actions[PASS_GPD_ACT_COUNT] = {
     [PASS_GPD_ACT_RENAME] = {"rename", {"m"}},
     [PASS_GPD_ACT_DELETE] = {"delete", {"d"}},
     [PASS_GPD_ACT_SAVE] = {"save", {"Ctrl+S"}},
+    [PASS_GPD_ACT_OTP] = {"otp", {"o"}},
+    [PASS_GPD_ACT_ADD_OTP] = {"add_otp", {"A"}},
 };
 
 const char *pass_gpd_config_action_name(pass_gpd_action action)

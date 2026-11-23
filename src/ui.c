@@ -9,6 +9,8 @@
 #include "generate.h"
 #include "gpg.h"
 #include "help.h"
+#include "otp.h"
+#include "otpdlg.h"
 #include "pass-gpd.h"
 #include "pinentry.h"
 #include "store.h"
@@ -45,6 +47,8 @@ typedef enum dialog {
 	DIALOG_PASSWORD,  /* secret: the password of a new entry */
 	DIALOG_RETYPE,	  /* secret: the same again */
 	DIALOG_EDIT,	  /* editor: the whole text of the target */
+	DIALOG_OTP_NAME,  /* prompt: the entry of an OTP secret */
+	DIALOG_OTP_URI,	  /* otp: the otpauth:// URI of the secret */
 } dialog;
 
 /* What a confirmed overwrite continues. */
@@ -54,33 +58,36 @@ typedef enum pending {
 } pending;
 
 #define PASSWORD_MAX 1025
+#define OTP_URI_MAX 2048 /* the longest otpauth:// line read, with its NUL */
 
 typedef struct app {
 	const pass_gpd_config *config;
-	pass_gpd_store store;
-	bool has_store;
-	char store_error[512];
-	pass_gpd_store_list entries;
-	pass_gpd_browse browse;
-	pass_gpd_entry entry;
-	pass_gpd_gpg gpg;
-	bool has_gpg;
-	pass_gpd_help help;
-	pass_gpd_vault vault;
-	dialog dialog;
-	ctui_confirm confirm;
-	ctui_prompt prompt;
-	pass_gpd_pinentry secret;
-	pass_gpd_editdlg editor;
-	pending pending;
-	char target[PASS_GPD_STORE_PATH_MAX]; /* the entry acted on */
-	char name[PASS_GPD_STORE_PATH_MAX];   /* the text of the prompt */
-	char password[PASSWORD_MAX], retype[PASSWORD_MAX];
 	pass_gpd_pinentry *pinentry; /* the open passphrase dialog */
-	bool told_fallback;
-	double clear_terminal_at; /* when to clear the terminal clipboard */
-	char message[256];
+	double clear_terminal_at;    /* when to clear the terminal clipboard */
+	pass_gpd_store_list entries;
+	pass_gpd_gpg gpg;
+	ctui_confirm confirm;
+	pass_gpd_vault vault;
+	ctui_prompt prompt;
+	pass_gpd_help help;
+	pass_gpd_pinentry secret;
+	pass_gpd_browse browse;
+	pass_gpd_editdlg editor;
+	pass_gpd_otpdlg otp;
+	pass_gpd_entry entry;
+	dialog dialog;
+	pending pending;
 	ctui_tone message_tone;
+	bool has_store, has_gpg, told_fallback;
+	char message[256];
+	char store_error[512];
+	char password[PASSWORD_MAX], retype[PASSWORD_MAX];
+	char otp_uri[OTP_URI_MAX];		     /* the URI typed */
+	char hotp_code[PASS_GPD_OTP_DIGITS_MAX + 1]; /* the last one made */
+	pass_gpd_store store;
+	char target[PASS_GPD_STORE_PATH_MAX];	 /* the entry acted on */
+	char name[PASS_GPD_STORE_PATH_MAX];	 /* the text of the prompt */
+	char hotp_name[PASS_GPD_STORE_PATH_MAX]; /* the entry of hotp_code */
 } app;
 
 static void say(app *a, ctui_tone tone, const char *text)
@@ -125,6 +132,61 @@ static void draw_missing_store(const app *a)
 		 muted);
 }
 
+/* The OTP of the otpauth:// line of an entry; false when there is none
+ * or it is invalid. */
+static bool entry_otp(const pass_gpd_entry *e, pass_gpd_otp *otp)
+{
+	char line[2048], error[128];
+	size_t len;
+	const char *uri;
+
+	if (!e->open || !e->text.data)
+		return false;
+	uri = pass_gpd_otp_find(e->text.data, &len);
+	if (!uri || len >= sizeof(line))
+		return false;
+	memcpy(line, uri, len);
+	line[len] = '\0';
+	bool ok = pass_gpd_otp_parse(otp, line, error, sizeof(error));
+	explicit_bzero(line, sizeof(line));
+	return ok;
+}
+
+/* The OTP row of the open entry: the current TOTP code and its seconds
+ * left, or the last HOTP code made. */
+static void draw_otp(const app *a, int y)
+{
+	pass_gpd_otp otp;
+	char code[PASS_GPD_OTP_DIGITS_MAX + 1] = "", text[96];
+	time_t now = time(NULL);
+
+	if (!entry_otp(&a->entry, &otp)) {
+		if (pass_gpd_entry_is_otp(&a->entry)) {
+			ctui_put(y, 1, 10, "OTP",
+				 ctui_attr(CTUI_PAIR_MUTED, false));
+			ctui_put(y, 11, COLS - 11, "invalid otpauth:// URI",
+				 ctui_attr(CTUI_PAIR_ERROR, false));
+		}
+		return;
+	}
+	if (otp.type == PASS_GPD_OTP_TOTP &&
+	    pass_gpd_otp_code(&otp, now, code, sizeof(code)))
+		snprintf(text, sizeof(text), "%s  %us left", code,
+			 pass_gpd_otp_remaining(&otp, now));
+	else if (otp.type == PASS_GPD_OTP_HOTP &&
+		 !strcmp(a->hotp_name, a->entry.name) && a->hotp_code[0])
+		snprintf(text, sizeof(text), "%s  (counter %llu)", a->hotp_code,
+			 (unsigned long long)otp.counter);
+	else
+		snprintf(text, sizeof(text), "counter %llu, not generated",
+			 (unsigned long long)otp.counter);
+	pass_gpd_otp_wipe(&otp);
+	ctui_put(y, 1, 10, "OTP", ctui_attr(CTUI_PAIR_MUTED, false));
+	ctui_put(y, 11, COLS - 11, text, ctui_attr(CTUI_PAIR_BODY, true));
+	explicit_bzero(code, sizeof(code));
+	explicit_bzero(text, sizeof(text));
+}
+
 static void draw_body(app *a)
 {
 	int rows = body_rows();
@@ -133,9 +195,12 @@ static void draw_body(app *a)
 		return;
 	if (!a->has_store)
 		draw_missing_store(a);
-	else if (a->entry.open)
+	else if (a->entry.open) {
+		bool otp_entry = pass_gpd_entry_is_otp(&a->entry);
 		pass_gpd_entry_draw(&a->entry, 1, 0, rows, COLS);
-	else if (!a->entries.count)
+		if (rows > (otp_entry ? 2 : 3))
+			draw_otp(a, otp_entry ? 3 : 4);
+	} else if (!a->entries.count)
 		ctui_put(2, 2, COLS - 2, "The store is empty.",
 			 ctui_attr(CTUI_PAIR_MUTED, false));
 	else
@@ -166,6 +231,13 @@ static void draw_dialog(app *a)
 		snprintf(hint, sizeof(hint), "%s saves, Esc cancels",
 			 a->config->bindings[PASS_GPD_ACT_SAVE].label);
 		pass_gpd_editdlg_draw(&a->editor, hint, LINES, COLS);
+		break;
+	case DIALOG_OTP_NAME:
+		curs_set(1);
+		ctui_prompt_draw(&a->prompt);
+		break;
+	case DIALOG_OTP_URI:
+		pass_gpd_otpdlg_draw(&a->otp, LINES, COLS);
 		break;
 	case DIALOG_NONE:
 		break;
@@ -346,13 +418,24 @@ static void copy_password(app *a, const pass_gpd_entry *entry)
 	copy(a, entry->name, "password", password, len);
 }
 
-/* Copies the password of an entry of the list, decrypted for the copy. */
+static void copy_otp(app *a, pass_gpd_entry *entry);
+
+/* The copy action: the password, or the OTP code of an OTP entry. */
+static void copy_secret(app *a, pass_gpd_entry *entry)
+{
+	if (pass_gpd_entry_is_otp(entry))
+		copy_otp(a, entry);
+	else
+		copy_password(a, entry);
+}
+
+/* Copies the secret of an entry of the list, decrypted for the copy. */
 static void copy_listed(app *a, const char *name)
 {
 	pass_gpd_entry entry = {0};
 
 	if (decrypt_entry(a, name, &entry))
-		copy_password(a, &entry);
+		copy_secret(a, &entry);
 	pass_gpd_entry_close(&entry);
 }
 
@@ -373,11 +456,25 @@ static void clear_terminal(app *a, bool now)
  * -1 to wait for a key. */
 static int next_tick(const app *a)
 {
+	int wait = -1;
+	pass_gpd_otp otp;
+
 	if (a->clear_terminal_at > 0) {
 		double left = a->clear_terminal_at - now_seconds();
-		return left <= 0 ? 0 : (int)(left * 1000) + 1;
+		wait = left <= 0 ? 0 : (int)(left * 1000) + 1;
 	}
-	return -1;
+	/* A TOTP code on the screen: redrawn at every second. */
+	if (entry_otp(&a->entry, &otp)) {
+		if (otp.type == PASS_GPD_OTP_TOTP) {
+			struct timespec t;
+			clock_gettime(CLOCK_REALTIME, &t);
+			int next = 1000 - (int)(t.tv_nsec / 1000000);
+			if (wait < 0 || next < wait)
+				wait = next;
+		}
+		pass_gpd_otp_wipe(&otp);
+	}
+	return wait;
 }
 
 static void tick(app *a)
@@ -389,10 +486,15 @@ static void entry_key(app *a, int key, pass_gpd_action action)
 {
 	int rows = pass_gpd_entry_rows(body_rows());
 
-	if (action == PASS_GPD_ACT_REVEAL)
+	if (action == PASS_GPD_ACT_REVEAL && pass_gpd_entry_is_otp(&a->entry))
+		say(a, CTUI_TONE_INFO,
+		    "An OTP entry has no password to reveal");
+	else if (action == PASS_GPD_ACT_REVEAL)
 		a->entry.revealed = !a->entry.revealed;
 	else if (action == PASS_GPD_ACT_COPY)
-		copy_password(a, &a->entry);
+		copy_secret(a, &a->entry);
+	else if (action == PASS_GPD_ACT_OTP)
+		copy_otp(a, &a->entry);
 	else if (key == KEY_ESC)
 		pass_gpd_entry_close(&a->entry);
 	else if (key == KEY_UP)
@@ -417,6 +519,11 @@ static void list_key(app *a, int key, pass_gpd_action action)
 	} else if (action == PASS_GPD_ACT_COPY) {
 		if (selected)
 			copy_listed(a, selected);
+	} else if (action == PASS_GPD_ACT_OTP) {
+		pass_gpd_entry entry = {0};
+		if (selected && decrypt_entry(a, selected, &entry))
+			copy_otp(a, &entry);
+		pass_gpd_entry_close(&entry);
 	} else if (action == PASS_GPD_ACT_FILTER) {
 		pass_gpd_browse_filter(&a->browse);
 	} else {
@@ -426,15 +533,23 @@ static void list_key(app *a, int key, pass_gpd_action action)
 	}
 }
 
+/* An empty secret of cap bytes, locked in memory when possible. */
+static bool secret_alloc(pass_gpd_secret *out, size_t cap)
+{
+	memset(out, 0, sizeof(*out));
+	out->data = calloc(1, cap);
+	if (!out->data)
+		return false;
+	out->cap = cap;
+	out->locked = mlock(out->data, out->cap) == 0;
+	return true;
+}
+
 /* A secret of len bytes holding a copy of text, for the entry view. */
 static bool secret_copy(pass_gpd_secret *out, const char *text, size_t len)
 {
-	memset(out, 0, sizeof(*out));
-	out->cap = len + 1;
-	out->data = malloc(out->cap);
-	if (!out->data)
+	if (!secret_alloc(out, len + 1))
 		return false;
-	out->locked = mlock(out->data, out->cap) == 0;
 	memcpy(out->data, text, len);
 	out->data[len] = '\0';
 	out->len = len;
@@ -472,8 +587,11 @@ static void close_dialog(app *a)
 		pass_gpd_pinentry_cancel(&a->secret);
 	if (a->dialog == DIALOG_EDIT)
 		pass_gpd_editdlg_close(&a->editor);
+	if (a->dialog == DIALOG_OTP_URI)
+		pass_gpd_otpdlg_cancel(&a->otp);
 	explicit_bzero(a->password, sizeof(a->password));
 	explicit_bzero(a->retype, sizeof(a->retype));
+	explicit_bzero(a->otp_uri, sizeof(a->otp_uri));
 	a->dialog = DIALOG_NONE;
 }
 
@@ -592,6 +710,87 @@ static void delete_entry(app *a)
 	say(a, CTUI_TONE_OK, message);
 }
 
+/* Asks the otpauth:// URI of the OTP secret of the entry name. */
+static void ask_otp_uri(app *a, const char *name)
+{
+	char label[PASS_GPD_STORE_PATH_MAX + 96];
+
+	snprintf(a->target, sizeof(a->target), "%s", name);
+	if (pass_gpd_vault_exists(&a->vault, name))
+		snprintf(label, sizeof(label),
+			 "otpauth:// URI of %s; its password is kept", name);
+	else
+		snprintf(label, sizeof(label),
+			 "otpauth:// URI of the new OTP entry %s", name);
+	a->dialog = DIALOG_OTP_URI;
+	pass_gpd_otpdlg_open(&a->otp, "Add an OTP secret", label, a->otp_uri,
+			     sizeof(a->otp_uri));
+}
+
+/* The text of a->target with the URI typed as its OTP secret, like pass
+ * otp insert for a new entry and pass otp append for an existing one;
+ * false with a message. */
+static bool otp_text(app *a, bool exists, pass_gpd_secret *out,
+		     pass_gpd_git_change *change)
+{
+	pass_gpd_entry old = {0};
+	const pass_gpd_entry *from = &old;
+	bool replaced;
+
+	if (exists && a->entry.open && !strcmp(a->entry.name, a->target))
+		from = &a->entry;
+	else if (exists && !decrypt_entry(a, a->target, &old))
+		return false;
+	const char *text = exists ? from->text.data : "";
+	size_t len = exists ? from->text.len : 0;
+	size_t need =
+	    pass_gpd_otp_set(text, len, a->otp_uri, NULL, 0, &replaced);
+	bool ok = secret_alloc(out, need + 1);
+	if (ok) {
+		pass_gpd_otp_set(text, len, a->otp_uri, out->data, out->cap,
+				 &replaced);
+		out->len = need;
+		*change = !exists    ? PASS_GPD_GIT_OTP_ADD
+			  : replaced ? PASS_GPD_GIT_OTP_REPLACE
+				     : PASS_GPD_GIT_OTP_APPEND;
+	} else {
+		say(a, CTUI_TONE_BAD, "out of memory");
+	}
+	pass_gpd_entry_close(&old);
+	return ok;
+}
+
+/* Writes the URI typed as the OTP secret of a->target. */
+static void add_otp(app *a)
+{
+	char error[1024], message[PASS_GPD_STORE_PATH_MAX + 64];
+	bool exists = pass_gpd_vault_exists(&a->vault, a->target);
+	pass_gpd_git_change change = PASS_GPD_GIT_OTP_ADD;
+	pass_gpd_secret text;
+
+	if (!otp_text(a, exists, &text, &change)) {
+		close_dialog(a);
+		return;
+	}
+	close_dialog(a);
+	if (!pass_gpd_vault_write(&a->vault, a->target, text.data, text.len,
+				  change, error, sizeof(error))) {
+		pass_gpd_secret_free(&text);
+		reload(a, a->target);
+		say(a, CTUI_TONE_BAD, a->gpg.cancelled ? "Cancelled" : error);
+		return;
+	}
+	show_written(a, a->target, text.data, text.len);
+	pass_gpd_secret_free(&text);
+	snprintf(message, sizeof(message),
+		 change == PASS_GPD_GIT_OTP_ADD ? "Added the OTP entry %s"
+		 : change == PASS_GPD_GIT_OTP_REPLACE
+		     ? "Replaced the OTP secret of %s"
+		     : "Added the OTP secret to %s",
+		 a->target);
+	say(a, CTUI_TONE_OK, message);
+}
+
 /* The new name typed for an add or a rename. */
 static void name_given(app *a, dialog d)
 {
@@ -605,6 +804,10 @@ static void name_given(app *a, dialog d)
 	}
 	if (d == DIALOG_RENAME && !strcmp(name, a->target))
 		return;
+	if (d == DIALOG_OTP_NAME) {
+		ask_otp_uri(a, name);
+		return;
+	}
 	a->pending = d == DIALOG_ADD_NAME ? PENDING_ADD : PENDING_RENAME;
 	if (pass_gpd_vault_exists(&a->vault, name)) {
 		/* The name waits in a->name for the answer. */
@@ -689,10 +892,17 @@ static void dialog_result(app *a, ctui_dialog_result r)
 		break;
 	case DIALOG_ADD_NAME:
 	case DIALOG_RENAME:
+	case DIALOG_OTP_NAME:
 		if (r == CTUI_DIALOG_ACCEPTED)
 			name_given(a, d);
 		else
 			a->dialog = DIALOG_NONE;
+		break;
+	case DIALOG_OTP_URI:
+		if (r == CTUI_DIALOG_ACCEPTED)
+			add_otp(a);
+		else
+			close_dialog(a);
 		break;
 	case DIALOG_PASSWORD:
 		if (r == CTUI_DIALOG_ACCEPTED)
@@ -726,7 +936,11 @@ static void dialog_key(app *a, int key)
 		break;
 	case DIALOG_ADD_NAME:
 	case DIALOG_RENAME:
+	case DIALOG_OTP_NAME:
 		r = ctui_prompt_key(&a->prompt, key);
+		break;
+	case DIALOG_OTP_URI:
+		r = pass_gpd_otpdlg_key(&a->otp, key);
 		break;
 	case DIALOG_PASSWORD:
 	case DIALOG_RETYPE:
@@ -765,9 +979,14 @@ static void dialog_mouse(app *a, const MEVENT *event)
 		break;
 	case DIALOG_ADD_NAME:
 	case DIALOG_RENAME:
+	case DIALOG_OTP_NAME:
 		if (press && ctui_prompt_close_hit(&a->prompt, LINES, COLS,
 						   event->y, event->x))
 			r = CTUI_DIALOG_CANCELLED;
+		break;
+	case DIALOG_OTP_URI:
+		r = pass_gpd_otpdlg_mouse(&a->otp, event->y, event->x,
+					  event->bstate, LINES, COLS);
 		break;
 	case DIALOG_PASSWORD:
 	case DIALOG_RETYPE:
@@ -782,6 +1001,75 @@ static void dialog_mouse(app *a, const MEVENT *event)
 		break;
 	}
 	dialog_result(a, r);
+}
+
+/*
+ * The next HOTP code of entry, like pass otp: its counter is incremented
+ * in the file (re-encrypted and committed), then the code of the new
+ * counter is made. The entry gets the new text.
+ */
+static bool next_hotp(app *a, pass_gpd_entry *entry, char *code, size_t cap)
+{
+	char error[1024];
+	size_t size = entry->text.len + 32;
+	pass_gpd_secret text;
+	pass_gpd_otp otp;
+
+	if (!secret_alloc(&text, size)) {
+		say(a, CTUI_TONE_BAD, "out of memory");
+		return false;
+	}
+	if (!pass_gpd_otp_increment(entry->text.data, text.data, size)) {
+		pass_gpd_secret_free(&text);
+		say(a, CTUI_TONE_BAD, "cannot increment the HOTP counter");
+		return false;
+	}
+	text.len = strlen(text.data);
+	if (!pass_gpd_vault_write(&a->vault, entry->name, text.data, text.len,
+				  PASS_GPD_GIT_HOTP, error, sizeof(error))) {
+		pass_gpd_secret_free(&text);
+		say(a, CTUI_TONE_BAD, error);
+		return false;
+	}
+	bool revealed = entry->revealed;
+	char name[PASS_GPD_STORE_PATH_MAX];
+	snprintf(name, sizeof(name), "%s", entry->name);
+	pass_gpd_entry_open(entry, name, &text);
+	entry->revealed = revealed;
+	bool ok = entry_otp(entry, &otp) &&
+		  pass_gpd_otp_code(&otp, time(NULL), code, cap);
+	pass_gpd_otp_wipe(&otp);
+	return ok;
+}
+
+/* The current code of the entry, a new one for HOTP. */
+static bool otp_code(app *a, pass_gpd_entry *entry, char *code, size_t cap)
+{
+	pass_gpd_otp otp;
+
+	if (!entry_otp(entry, &otp)) {
+		say(a, CTUI_TONE_BAD, "The entry has no otpauth:// line");
+		return false;
+	}
+	bool totp = otp.type == PASS_GPD_OTP_TOTP;
+	bool ok = totp && pass_gpd_otp_code(&otp, time(NULL), code, cap);
+	pass_gpd_otp_wipe(&otp);
+	if (totp)
+		return ok;
+	if (!next_hotp(a, entry, code, cap))
+		return false;
+	snprintf(a->hotp_name, sizeof(a->hotp_name), "%s", entry->name);
+	snprintf(a->hotp_code, sizeof(a->hotp_code), "%s", code);
+	return true;
+}
+
+static void copy_otp(app *a, pass_gpd_entry *entry)
+{
+	char code[PASS_GPD_OTP_DIGITS_MAX + 1];
+
+	if (otp_code(a, entry, code, sizeof(code)))
+		copy(a, entry->name, "OTP code", code, strlen(code));
+	explicit_bzero(code, sizeof(code));
 }
 
 /* The entry an action applies to: the open one, else the selected one. */
@@ -822,6 +1110,11 @@ static bool change_key(app *a, pass_gpd_action action)
 		return true;
 	case PASS_GPD_ACT_EDIT:
 		start_edit(a);
+		return true;
+	case PASS_GPD_ACT_ADD_OTP:
+		ask_name(a, DIALOG_OTP_NAME,
+			 "Name of the entry of the OTP secret",
+			 a->entry.open ? a->entry.name : "");
 		return true;
 	case PASS_GPD_ACT_RENAME:
 		if (name) {
@@ -975,6 +1268,7 @@ static void start(app *a)
 		load_entries(a);
 	mlock(a->password, sizeof(a->password));
 	mlock(a->retype, sizeof(a->retype));
+	mlock(a->otp_uri, sizeof(a->otp_uri));
 	a->vault = (pass_gpd_vault){.store = &a->store,
 				    .gpg = &a->gpg,
 				    .decrypt = vault_decrypt,

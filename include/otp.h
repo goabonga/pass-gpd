@@ -81,6 +81,17 @@ const char *pass_gpd_otp_find(const char *entry, size_t *len);
  */
 bool pass_gpd_otp_increment(const char *entry, char *out, size_t cap);
 
+/*
+ * The len bytes of entry with uri set as its OTP secret, like pass otp
+ * append (and pass otp insert for an empty entry): every otpauth:// line is
+ * replaced by uri (*replaced is then true), or else uri is added as a new
+ * last line; the final line endings are trimmed and one is added. Writes
+ * the text and its NUL to out when they fit in cap bytes (out may be NULL)
+ * and returns its length, like snprintf().
+ */
+size_t pass_gpd_otp_set(const char *entry, size_t len, const char *uri,
+			char *out, size_t cap, bool *replaced);
+
 /* Erases the secret and the whole structure. */
 void pass_gpd_otp_wipe(pass_gpd_otp *otp);
 

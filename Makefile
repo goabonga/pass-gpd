@@ -65,6 +65,7 @@ CLIPBOARD_OBJ := $(BUILD)/clipboard.o $(BUILD)/wayland.o $(BUILD)/x11.o \
 LIB_OBJ += $(CLIPBOARD_OBJ)
 LIB_OBJ += $(BUILD)/vault.o
 LIB_OBJ += $(BUILD)/generate.o $(BUILD)/editdlg.o
+LIB_OBJ += $(BUILD)/otpdlg.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 

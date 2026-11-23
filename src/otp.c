@@ -489,6 +489,65 @@ bool pass_gpd_otp_increment(const char *entry, char *out, size_t cap)
 	return true;
 }
 
+/* Puts n bytes at out + *at when they fit in cap; *at counts them all. */
+static void put(char *out, size_t cap, size_t *at, const char *s, size_t n)
+{
+	if (out && *at + n < cap)
+		memcpy(out + *at, s, n);
+	*at += n;
+}
+
+/* The text of pass_gpd_otp_set() in out (NULL: only counted). */
+static size_t set_uri(const char *entry, size_t len, const char *uri, char *out,
+		      size_t cap, bool *replaced)
+{
+	size_t at = 0, ulen = strlen(uri);
+	bool found = false;
+
+	while (len && entry[len - 1] == '\n')
+		len--;
+	for (size_t i = 0; i < len;) {
+		const char *nl = memchr(entry + i, '\n', len - i);
+		size_t n = nl ? (size_t)(nl - (entry + i)) : len - i;
+
+		if (n >= SCHEME_LEN &&
+		    !strncmp(entry + i, scheme, SCHEME_LEN)) {
+			put(out, cap, &at, uri, ulen);
+			found = true;
+		} else {
+			put(out, cap, &at, entry + i, n);
+		}
+		i += n;
+		if (i < len) {
+			put(out, cap, &at, "\n", 1);
+			i++;
+		}
+	}
+	if (!found) {
+		if (len)
+			put(out, cap, &at, "\n", 1);
+		put(out, cap, &at, uri, ulen);
+	}
+	put(out, cap, &at, "\n", 1);
+	*replaced = found;
+	return at;
+}
+
+size_t pass_gpd_otp_set(const char *entry, size_t len, const char *uri,
+			char *out, size_t cap, bool *replaced)
+{
+	bool found;
+	size_t need = set_uri(entry, len, uri, NULL, 0, &found);
+
+	if (replaced)
+		*replaced = found;
+	if (out && need < cap) {
+		set_uri(entry, len, uri, out, cap, &found);
+		out[need] = '\0';
+	}
+	return need;
+}
+
 void pass_gpd_otp_wipe(pass_gpd_otp *otp)
 {
 	explicit_bzero(otp, sizeof(*otp));

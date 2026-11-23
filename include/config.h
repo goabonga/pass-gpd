@@ -25,6 +25,8 @@ typedef enum pass_gpd_action {
 	PASS_GPD_ACT_RENAME,
 	PASS_GPD_ACT_DELETE,
 	PASS_GPD_ACT_SAVE,
+	PASS_GPD_ACT_OTP,
+	PASS_GPD_ACT_ADD_OTP,
 	PASS_GPD_ACT_COUNT
 } pass_gpd_action;
 

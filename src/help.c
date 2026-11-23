@@ -7,7 +7,7 @@
 
 static const pass_gpd_config *bound;
 static pass_gpd_config defaults;
-static ctui_help_entry general[4], list[9], entry[7], editor[2];
+static ctui_help_entry general[4], list[11], entry[9], editor[2];
 static const ctui_help_group groups[] = {
     {"General", general, COUNT(general)},
     {"Entries", list, COUNT(list)},
@@ -56,6 +56,11 @@ void pass_gpd_help_open(pass_gpd_help *help)
 				    "Rename or move the selected entry"};
 	list[8] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_DELETE].label,
 				    "Delete the selected entry"};
+	list[9] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_OTP].label,
+				    "Copy the OTP code of the selected entry"};
+	list[10] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_ADD_OTP].label,
+				     "Add an OTP entry, or an OTP secret to an "
+				     "entry"};
 	entry[0] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_REVEAL].label,
 				     "Show or hide the password"};
 	entry[1] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_COPY].label,
@@ -66,8 +71,13 @@ void pass_gpd_help_open(pass_gpd_help *help)
 				     "Rename or move the entry"};
 	entry[4] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_DELETE].label,
 				     "Delete the entry"};
-	entry[5] = (ctui_help_entry){"Up / Down", "Scroll the entry"};
-	entry[6] = (ctui_help_entry){"Esc", "Back to the entries"};
+	entry[5] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_OTP].label,
+				     "Copy the OTP code"};
+	entry[6] =
+	    (ctui_help_entry){c->bindings[PASS_GPD_ACT_ADD_OTP].label,
+			      "Add or replace the OTP secret of the entry"};
+	entry[7] = (ctui_help_entry){"Up / Down", "Scroll the entry"};
+	entry[8] = (ctui_help_entry){"Esc", "Back to the entries"};
 	editor[0] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_SAVE].label,
 				      "Save the entry"};
 	editor[1] = (ctui_help_entry){"Esc", "Cancel the changes"};

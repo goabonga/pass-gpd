@@ -40,8 +40,14 @@ const char *pass_gpd_entry_line(const pass_gpd_entry *e, size_t i, size_t *len);
 /* Scrolls the metadata by delta lines, rows being shown. */
 void pass_gpd_entry_scroll(pass_gpd_entry *e, long delta, int rows);
 
+/* Whether the entry is an OTP entry: its first line is an otpauth:// URI
+ * (as pass otp insert writes it), and it has no password. */
+bool pass_gpd_entry_is_otp(const pass_gpd_entry *e);
+
 /* Draws the entry in height x width cells at (y, x); the password is
- * masked unless revealed. */
+ * masked unless revealed, an otpauth:// URI is shown. The row of the OTP
+ * code is left to the caller: the fourth row, or the third one of an OTP
+ * entry, whose URI takes the fourth. */
 void pass_gpd_entry_draw(const pass_gpd_entry *e, int y, int x, int height,
 			 int width);
 

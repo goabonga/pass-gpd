@@ -10,15 +10,18 @@
 #include <stddef.h>
 
 /* The changes of the store and their commit messages, worded like pass
- * (and pass-otp for the HOTP counter). */
+ * (and pass-otp for the OTP secrets and the HOTP counter). */
 typedef enum pass_gpd_git_change {
 	PASS_GPD_GIT_ADD_GIVEN,	    /* Add given password for %s to store. */
 	PASS_GPD_GIT_ADD_GENERATED, /* Add generated password for %s. */
 	PASS_GPD_GIT_REPLACE_GENERATED, /* Replace generated password for %s. */
-	PASS_GPD_GIT_EDIT,   /* Edit password for %s using pass-gpd. */
-	PASS_GPD_GIT_REMOVE, /* Remove %s from store. */
-	PASS_GPD_GIT_RENAME, /* Rename %s to %s. */
-	PASS_GPD_GIT_HOTP,   /* Increment HOTP counter for %s. */
+	PASS_GPD_GIT_EDIT,	  /* Edit password for %s using pass-gpd. */
+	PASS_GPD_GIT_REMOVE,	  /* Remove %s from store. */
+	PASS_GPD_GIT_RENAME,	  /* Rename %s to %s. */
+	PASS_GPD_GIT_HOTP,	  /* Increment HOTP counter for %s. */
+	PASS_GPD_GIT_OTP_ADD,	  /* Add OTP secret for %s to store. */
+	PASS_GPD_GIT_OTP_APPEND,  /* Append OTP secret for %s. */
+	PASS_GPD_GIT_OTP_REPLACE, /* Replace OTP secret for %s. */
 } pass_gpd_git_change;
 
 /*

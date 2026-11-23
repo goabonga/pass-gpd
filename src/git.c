@@ -56,6 +56,15 @@ bool pass_gpd_git_message(char *out, size_t cap, pass_gpd_git_change change,
 	case PASS_GPD_GIT_HOTP:
 		n = snprintf(out, cap, "Increment HOTP counter for %s.", name);
 		break;
+	case PASS_GPD_GIT_OTP_ADD:
+		n = snprintf(out, cap, "Add OTP secret for %s to store.", name);
+		break;
+	case PASS_GPD_GIT_OTP_APPEND:
+		n = snprintf(out, cap, "Append OTP secret for %s.", name);
+		break;
+	case PASS_GPD_GIT_OTP_REPLACE:
+		n = snprintf(out, cap, "Replace OTP secret for %s.", name);
+		break;
 	default:
 		return false;
 	}

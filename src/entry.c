@@ -8,7 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Rows above the metadata: the name, the password and a blank row. */
+/* Rows above the metadata: the name, a blank row, the password and the
+ * OTP code, or for an OTP entry the OTP code and its URI. */
 enum { HEADER_ROWS = 4, LABEL_COLS = 10 };
 
 void pass_gpd_entry_open(pass_gpd_entry *e, const char *name,
@@ -52,6 +53,14 @@ const char *pass_gpd_entry_password(const pass_gpd_entry *e, size_t *len)
 	}
 	*len = trimmed(e->text.data, line_length(e->text.data, e->text.len));
 	return e->text.data;
+}
+
+bool pass_gpd_entry_is_otp(const pass_gpd_entry *e)
+{
+	static const char scheme[] = "otpauth://";
+
+	return e->text.data && e->text.len >= sizeof(scheme) - 1 &&
+	       !strncmp(e->text.data, scheme, sizeof(scheme) - 1);
 }
 
 /* The start of the metadata, or NULL when there is none. */
@@ -151,15 +160,24 @@ void pass_gpd_entry_draw(const pass_gpd_entry *e, int y, int x, int height,
 		 ctui_attr(CTUI_PAIR_HEADING, true));
 	if (height < 3)
 		return;
-	ctui_put(y + 2, x + 1, LABEL_COLS, "Password", muted);
-	if (width <= LABEL_COLS + 1)
-		return;
-	if (e->revealed)
-		put_bytes(y + 2, x + 1 + LABEL_COLS, width - LABEL_COLS - 1,
-			  password, len, body);
-	else
-		ctui_put(y + 2, x + 1 + LABEL_COLS, width - LABEL_COLS - 1,
-			 len ? "************" : "", body);
+	int value = width - LABEL_COLS - 1;
+	if (pass_gpd_entry_is_otp(e)) {
+		/* No password: its URI, in clear under the OTP code. */
+		if (height < 4)
+			return;
+		ctui_put(y + 3, x + 1, LABEL_COLS, "URI", muted);
+		if (value > 0)
+			put_bytes(y + 3, x + 1 + LABEL_COLS, value, password,
+				  len, body);
+	} else {
+		ctui_put(y + 2, x + 1, LABEL_COLS, "Password", muted);
+		if (value > 0 && e->revealed)
+			put_bytes(y + 2, x + 1 + LABEL_COLS, value, password,
+				  len, body);
+		else if (value > 0)
+			ctui_put(y + 2, x + 1 + LABEL_COLS, value,
+				 len ? "************" : "", body);
+	}
 	int rows = pass_gpd_entry_rows(height);
 	for (int r = 0; r < rows; r++) {
 		size_t n;
