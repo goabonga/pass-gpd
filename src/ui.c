@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
 #include "browse.h"
+#include "clipboard.h"
 #include "config.h"
 #include "entry.h"
 #include "gpg.h"
@@ -19,6 +20,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define BRAND_UNICODE "\xef\x80\xa3" /* a padlock (Nerd Fonts) */
@@ -39,6 +41,7 @@ typedef struct app {
 	pass_gpd_help help;
 	pass_gpd_pinentry *pinentry; /* the open passphrase dialog */
 	bool told_fallback;
+	double clear_terminal_at; /* when to clear the terminal clipboard */
 	char message[256];
 	ctui_tone message_tone;
 } app;
@@ -214,12 +217,95 @@ static void open_entry(app *a, const char *name)
 	decrypt_entry(a, name, &a->entry);
 }
 
+static double now_seconds(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* Copies a secret of the entry name (what: "password", ...). */
+static void copy(app *a, const char *name, const char *what, const char *text,
+		 size_t len)
+{
+	unsigned timeout = a->config->clipboard_timeout;
+	char message[PASS_GPD_STORE_PATH_MAX + 128];
+
+	fflush(stdout); /* curses output first: OSC 52 may follow it */
+	unsigned done = pass_gpd_clipboard_copy(
+	    text, len, timeout, STDOUT_FILENO, "/proc/self/exe");
+	if (!done) {
+		say(a, CTUI_TONE_BAD, "Cannot copy: no clipboard");
+		return;
+	}
+	if ((done & PASS_GPD_CLIPBOARD_TERMINAL) && timeout)
+		a->clear_terminal_at = now_seconds() + timeout;
+	if (timeout)
+		snprintf(message, sizeof(message),
+			 "Copied the %s of %s, cleared in %u s", what, name,
+			 timeout);
+	else
+		snprintf(message, sizeof(message), "Copied the %s of %s", what,
+			 name);
+	say(a, CTUI_TONE_OK, message);
+}
+
+static void copy_password(app *a, const pass_gpd_entry *entry)
+{
+	size_t len;
+	const char *password = pass_gpd_entry_password(entry, &len);
+
+	copy(a, entry->name, "password", password, len);
+}
+
+/* Copies the password of an entry of the list, decrypted for the copy. */
+static void copy_listed(app *a, const char *name)
+{
+	pass_gpd_entry entry = {0};
+
+	if (decrypt_entry(a, name, &entry))
+		copy_password(a, &entry);
+	pass_gpd_entry_close(&entry);
+}
+
+/* Clears the terminal clipboard once its time is up (or now). */
+static void clear_terminal(app *a, bool now)
+{
+	if (a->clear_terminal_at <= 0 ||
+	    (!now && now_seconds() < a->clear_terminal_at))
+		return;
+	a->clear_terminal_at = 0;
+	fflush(stdout);
+	pass_gpd_clipboard_osc52(STDOUT_FILENO, "", 0,
+				 pass_gpd_clipboard_in_tmux());
+	say(a, CTUI_TONE_INFO, "Clipboard cleared");
+}
+
+/* Milliseconds getch() may wait before something changes on its own, or
+ * -1 to wait for a key. */
+static int next_tick(const app *a)
+{
+	if (a->clear_terminal_at > 0) {
+		double left = a->clear_terminal_at - now_seconds();
+		return left <= 0 ? 0 : (int)(left * 1000) + 1;
+	}
+	return -1;
+}
+
+static void tick(app *a)
+{
+	clear_terminal(a, false);
+}
+
 static void entry_key(app *a, int key, pass_gpd_action action)
 {
 	int rows = pass_gpd_entry_rows(body_rows());
 
 	if (action == PASS_GPD_ACT_REVEAL)
 		a->entry.revealed = !a->entry.revealed;
+	else if (action == PASS_GPD_ACT_COPY)
+		copy_password(a, &a->entry);
 	else if (key == KEY_ESC)
 		pass_gpd_entry_close(&a->entry);
 	else if (key == KEY_UP)
@@ -241,6 +327,9 @@ static void list_key(app *a, int key, pass_gpd_action action)
 	if (action == PASS_GPD_ACT_OPEN) {
 		if (selected)
 			open_entry(a, selected);
+	} else if (action == PASS_GPD_ACT_COPY) {
+		if (selected)
+			copy_listed(a, selected);
 	} else if (action == PASS_GPD_ACT_FILTER) {
 		pass_gpd_browse_filter(&a->browse);
 	} else {
@@ -309,10 +398,14 @@ static int loop(app *a)
 {
 	for (;;) {
 		draw(a);
+		int wait = next_tick(a);
+		timeout(wait);
 		int key = getch();
-		if (key == ERR)
+		if (key == ERR && wait < 0)
 			return 1;
-		if (key == KEY_RESIZE)
+		if (key == ERR)
+			tick(a);
+		else if (key == KEY_RESIZE)
 			clearok(stdscr, true);
 		else if (key == KEY_MOUSE)
 			mouse(a);
@@ -337,6 +430,7 @@ static bool ask_passphrase(void *data, const char *uid_hint, const char *info,
 	    &dialog, "Passphrase", label,
 	    previous_was_bad ? "Wrong passphrase, try again." : NULL, out, cap);
 	a->pinentry = &dialog;
+	timeout(-1);
 	while (result == CTUI_DIALOG_OPEN) {
 		draw(a);
 		int key = getch();
@@ -377,6 +471,7 @@ static void start(app *a)
 
 static void stop(app *a)
 {
+	clear_terminal(a, true);
 	pass_gpd_entry_close(&a->entry);
 	pass_gpd_browse_free(&a->browse);
 	pass_gpd_store_list_free(&a->entries);

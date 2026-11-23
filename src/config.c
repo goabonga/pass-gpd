@@ -26,6 +26,7 @@ static const action_spec actions[PASS_GPD_ACT_COUNT] = {
     [PASS_GPD_ACT_OPEN] = {"open", {"Enter"}},
     [PASS_GPD_ACT_FILTER] = {"filter", {"/"}},
     [PASS_GPD_ACT_REVEAL] = {"reveal", {"r"}},
+    [PASS_GPD_ACT_COPY] = {"copy", {"c"}},
 };
 
 const char *pass_gpd_config_action_name(pass_gpd_action action)
@@ -35,7 +36,8 @@ const char *pass_gpd_config_action_name(pass_gpd_action action)
 
 /* The settings of the other tables: [gpg], ... */
 typedef enum option_kind {
-	OPTION_CHOICE, /* a string among choices, stored as its index */
+	OPTION_CHOICE,	 /* a string among choices, stored as its index */
+	OPTION_UNSIGNED, /* an integer from min to max */
 } option_kind;
 
 typedef struct option_spec {
@@ -44,20 +46,31 @@ typedef struct option_spec {
 	size_t offset;
 	const char *const *choices; /* OPTION_CHOICE, NULL-terminated */
 	const char *comment;	    /* for --dump-config */
+	unsigned min, max;	    /* OPTION_UNSIGNED */
 } option_spec;
 
 static const char *const pinentry_choices[] = {"internal", "gpg", NULL};
 
 static const option_spec options[] = {
-    {"gpg", "pinentry", OPTION_CHOICE, offsetof(pass_gpd_config, pinentry),
-     pinentry_choices,
-     "\"internal\" asks the passphrase in pass-gpd, \"gpg\" uses the "
-     "pinentry of gpg-agent"},
+    {.table = "gpg",
+     .name = "pinentry",
+     .kind = OPTION_CHOICE,
+     .offset = offsetof(pass_gpd_config, pinentry),
+     .choices = pinentry_choices,
+     .comment = "\"internal\" asks the passphrase in pass-gpd, \"gpg\" uses "
+		"the pinentry of gpg-agent"},
+    {.table = "clipboard",
+     .name = "timeout",
+     .kind = OPTION_UNSIGNED,
+     .offset = offsetof(pass_gpd_config, clipboard_timeout),
+     .comment = "seconds before a copied secret is cleared, 0 = never",
+     .max = 86400},
 };
 
 #define OPTION_COUNT (sizeof(options) / sizeof(options[0]))
 
-static const char *const tables[] = {"keybindings", "theme", "gpg"};
+static const char *const tables[] = {"keybindings", "theme", "gpg",
+				     "clipboard"};
 
 static int normalize(int key)
 {
@@ -137,6 +150,7 @@ void pass_gpd_config_default(pass_gpd_config *c)
 	memset(c, 0, sizeof(*c));
 	c->palette = ctui_palette_default();
 	c->foreground = c->background = -1;
+	c->clipboard_timeout = 45;
 	for (size_t i = 0; i < PASS_GPD_ACT_COUNT; i++)
 		for (size_t j = 0;
 		     j < PASS_GPD_BINDING_KEYS && actions[i].defaults[j]; j++)
@@ -384,6 +398,18 @@ static bool option_value(pass_gpd_config *c, const option_spec *o,
 				}
 		expected_choices(o, message, sizeof(message));
 		return failure(error, cap, o->name, message);
+	case OPTION_UNSIGNED:
+		if (value && json_object_is_type(value, json_type_int)) {
+			int64_t n = json_object_get_int64(value);
+			if (n >= o->min && n <= o->max) {
+				*(unsigned *)((char *)c + o->offset) =
+				    (unsigned)n;
+				return true;
+			}
+		}
+		snprintf(message, sizeof(message), "expected %u..%u", o->min,
+			 o->max);
+		return failure(error, cap, o->name, message);
 	}
 	return false;
 }
@@ -424,6 +450,9 @@ static void dump_option(FILE *out, const pass_gpd_config *c,
 	switch (o->kind) {
 	case OPTION_CHOICE:
 		fprintf(out, "%s = \"%s\"\n", o->name, o->choices[*value]);
+		break;
+	case OPTION_UNSIGNED:
+		fprintf(out, "%s = %u\n", o->name, *(const unsigned *)value);
 		break;
 	}
 }

@@ -7,7 +7,7 @@
 
 static const pass_gpd_config *bound;
 static pass_gpd_config defaults;
-static ctui_help_entry general[3], list[4], entry[3];
+static ctui_help_entry general[3], list[5], entry[4];
 static const ctui_help_group groups[] = {
     {"General", general, COUNT(general)},
     {"Entries", list, COUNT(list)},
@@ -44,10 +44,14 @@ void pass_gpd_help_open(pass_gpd_help *help)
 	list[2] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_FILTER].label,
 				    "Filter the entries"};
 	list[3] = (ctui_help_entry){"Esc", "Clear the filter"};
+	list[4] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_COPY].label,
+				    "Copy the password of the selected entry"};
 	entry[0] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_REVEAL].label,
 				     "Show or hide the password"};
-	entry[1] = (ctui_help_entry){"Up / Down", "Scroll the entry"};
-	entry[2] = (ctui_help_entry){"Esc", "Back to the entries"};
+	entry[1] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_COPY].label,
+				     "Copy the password"};
+	entry[2] = (ctui_help_entry){"Up / Down", "Scroll the entry"};
+	entry[3] = (ctui_help_entry){"Esc", "Back to the entries"};
 	ctui_helpview_init(&help->view, groups, COUNT(groups));
 	help->view.title = "Keyboard shortcuts";
 	help->open = true;

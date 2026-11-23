@@ -28,6 +28,12 @@ GIT2_CFLAGS = $(shell $(PKG_CONFIG) --cflags libgit2)
 GIT2_LIBS = $(shell $(PKG_CONFIG) --libs libgit2)
 CPPFLAGS += $(GIT2_CFLAGS)
 LDLIBS  += $(GIT2_LIBS)
+CLIP_CFLAGS = $(shell $(PKG_CONFIG) --cflags wayland-client xcb)
+CLIP_LIBS = $(shell $(PKG_CONFIG) --libs wayland-client xcb)
+CPPFLAGS += $(CLIP_CFLAGS) -I$(BUILD)
+LDLIBS  += $(CLIP_LIBS)
+WAYLAND_SCANNER ?= $(shell $(PKG_CONFIG) --variable=wayland_scanner wayland-scanner)
+WAYLAND_PROTOCOLS = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
 # The C++ runtime of the toml11 bridge, for the programs linked by $(CC).
 CXXLIBS ?= -lstdc++
 CFLAGS  ?= -O2
@@ -50,6 +56,13 @@ LIB_OBJ += $(BUILD)/gpg.o
 LIB_OBJ += $(BUILD)/git.o
 LIB_OBJ += $(BUILD)/browse.o $(BUILD)/entry.o
 LIB_OBJ += $(BUILD)/pinentry.o
+# The data-control protocols of the Wayland clipboard, generated.
+PROTOCOLS := ext-data-control-v1 wlr-data-control-unstable-v1
+PROTOCOL_HEADERS := $(PROTOCOLS:%=$(BUILD)/%-client-protocol.h)
+PROTOCOL_SRC := $(PROTOCOLS:%=$(BUILD)/%-protocol.c)
+CLIPBOARD_OBJ := $(BUILD)/clipboard.o $(BUILD)/wayland.o $(BUILD)/x11.o \
+	$(PROTOCOLS:%=$(BUILD)/%-protocol.o)
+LIB_OBJ += $(CLIPBOARD_OBJ)
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
@@ -64,6 +77,21 @@ $(BUILD)/toml_bridge.o: src/toml_bridge.cpp include/toml_bridge.h | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
 
 $(BUILD)/%.o: src/%.c $(HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/wayland.o: $(PROTOCOL_HEADERS)
+
+EXT_DATA_CONTROL := $(WAYLAND_PROTOCOLS)/staging/ext-data-control/ext-data-control-v1.xml
+$(BUILD)/ext-data-control-v1-client-protocol.h: $(EXT_DATA_CONTROL) | $(BUILD)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(BUILD)/ext-data-control-v1-protocol.c: $(EXT_DATA_CONTROL) | $(BUILD)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(BUILD)/wlr-data-control-unstable-v1-client-protocol.h: protocols/wlr-data-control-unstable-v1.xml | $(BUILD)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(BUILD)/wlr-data-control-unstable-v1-protocol.c: protocols/wlr-data-control-unstable-v1.xml | $(BUILD)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(BUILD):
@@ -137,7 +165,7 @@ format: ## Format the sources with clang-format.
 format-check: ## Check the formatting without modifying files.
 	clang-format --dry-run -Werror $(SOURCES)
 
-lint: ## Analyse the sources with clang-tidy.
+lint: $(PROTOCOL_HEADERS) ## Analyse the sources with clang-tidy.
 	clang-tidy --quiet $(filter %.c,$(SOURCES)) -- -std=c11 -Iinclude $(CPPFLAGS)
 	clang-tidy --quiet $(filter %.cpp,$(SOURCES)) -- -std=c++11 -Iinclude $(CPPFLAGS)
 

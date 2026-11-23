@@ -19,6 +19,7 @@ typedef enum pass_gpd_action {
 	PASS_GPD_ACT_OPEN,
 	PASS_GPD_ACT_FILTER,
 	PASS_GPD_ACT_REVEAL,
+	PASS_GPD_ACT_COPY,
 	PASS_GPD_ACT_COUNT
 } pass_gpd_action;
 
@@ -34,6 +35,7 @@ typedef struct pass_gpd_config {
 	ctui_style style;
 	int foreground, background;
 	pass_gpd_gpg_pinentry pinentry; /* [gpg] pinentry */
+	unsigned clipboard_timeout;	/* [clipboard] timeout, seconds */
 	char path[4096]; /* the file that was read, empty for the defaults */
 } pass_gpd_config;
 

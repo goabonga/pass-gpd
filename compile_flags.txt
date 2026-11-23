@@ -8,3 +8,4 @@
 -D_XOPEN_SOURCE=600
 -I/usr/include/json-c
 -Iinclude
+-Ibuild
