@@ -32,6 +32,14 @@ with GnuPG: the first line, the password, stays hidden until it is
 revealed, and the other lines of the entry are shown below it. When the
 store does not exist, pass-gpd says so and how to create it.
 
+pass-gpd asks the passphrase of the key itself, in a masked field that
+names the key, and asks again after a wrong passphrase (three tries, like
+the pinentry of GnuPG); `Esc` cancels. It does so through the loopback
+pinentry of `gpg-agent`: when the agent refuses it
+(`no-allow-loopback-pinentry`), pass-gpd says so once and lets the agent
+ask with its own pinentry. With `[gpg] pinentry = "gpg"`, the agent always
+asks with its own pinentry, which gets the terminal while it runs.
+
 pass-gpd forbids core dumps and the tracing of its process, so that
 decrypted secrets never reach the disk.
 
@@ -47,6 +55,7 @@ decrypted secrets never reach the disk.
 | `/` | filter the entries; `Enter` keeps the filter, `Esc` clears it |
 | `Esc` | clear the filter; in an entry, go back to the entries |
 | `r` | in an entry, show or hide the password |
+| `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
 The keys can be changed in the [configuration](#configuration).
 
@@ -75,8 +84,8 @@ action, except `quit`; a key cannot be bound to two actions.
 xterm-256 index (`-1` is the terminal default), a colour name (`red`,
 `bright_blue`, `default`) or `#RRGGBB`.
 
-`[gpg]` sets `pinentry`: `"internal"` (the default) or `"gpg"`, which lets
-`gpg-agent` ask the passphrase of the key with its own pinentry.
+`[gpg]` sets `pinentry`: `"internal"` (the default) asks the passphrase in
+pass-gpd, `"gpg"` lets `gpg-agent` ask it with its own pinentry.
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.
