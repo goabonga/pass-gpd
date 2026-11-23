@@ -7,7 +7,7 @@
 
 static const pass_gpd_config *bound;
 static pass_gpd_config defaults;
-static ctui_help_entry general[3], list[5], entry[4];
+static ctui_help_entry general[4], list[5], entry[4];
 static const ctui_help_group groups[] = {
     {"General", general, COUNT(general)},
     {"Entries", list, COUNT(list)},
@@ -38,6 +38,7 @@ void pass_gpd_help_open(pass_gpd_help *help)
 	general[1] = (ctui_help_entry){"Esc", "Close the shortcuts"};
 	general[2] =
 	    (ctui_help_entry){c->bindings[PASS_GPD_ACT_QUIT].label, "Quit"};
+	general[3] = (ctui_help_entry){"y / n", "Answer a question"};
 	list[0] = (ctui_help_entry){"Up / Down", "Select an entry"};
 	list[1] = (ctui_help_entry){c->bindings[PASS_GPD_ACT_OPEN].label,
 				    "Open the selected entry"};

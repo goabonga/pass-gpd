@@ -36,6 +36,7 @@ typedef struct pass_gpd_config {
 	int foreground, background;
 	pass_gpd_gpg_pinentry pinentry; /* [gpg] pinentry */
 	unsigned clipboard_timeout;	/* [clipboard] timeout, seconds */
+	bool git_enabled;		/* [git] enabled */
 	char path[4096]; /* the file that was read, empty for the defaults */
 } pass_gpd_config;
 

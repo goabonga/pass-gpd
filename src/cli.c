@@ -7,7 +7,8 @@
 #include <string.h>
 
 static const char usage[] = "Usage: pass-gpd [--help | --version | "
-			    "--dump-config | --check-config]\n";
+			    "--dump-config | --check-config]\n"
+			    "       pass-gpd --init GPG-ID...\n";
 
 static int check_config(FILE *out, FILE *err)
 {

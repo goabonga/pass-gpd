@@ -10,7 +10,9 @@
 #include "pass-gpd.h"
 #include "pinentry.h"
 #include "store.h"
+#include "vault.h"
 
+#include <ctui/dialog.h>
 #include <ctui/statusbar.h>
 #include <ctui/tabbar.h>
 #include <ctui/text.h>
@@ -28,6 +30,12 @@
 
 enum { KEY_ESC = 27 };
 
+/* The dialog over the screen. */
+typedef enum dialog {
+	DIALOG_NONE,
+	DIALOG_GIT_INIT, /* confirm: make the store a git repository */
+} dialog;
+
 typedef struct app {
 	const pass_gpd_config *config;
 	pass_gpd_store store;
@@ -39,6 +47,9 @@ typedef struct app {
 	pass_gpd_gpg gpg;
 	bool has_gpg;
 	pass_gpd_help help;
+	pass_gpd_vault vault;
+	dialog dialog;
+	ctui_confirm confirm;
 	pass_gpd_pinentry *pinentry; /* the open passphrase dialog */
 	bool told_fallback;
 	double clear_terminal_at; /* when to clear the terminal clipboard */
@@ -83,7 +94,9 @@ static void draw_missing_store(const app *a)
 	snprintf(line, sizeof(line), "No password store at %s.",
 		 a->store.dir[0] ? a->store.dir : "~/.password-store");
 	ctui_put(2, 2, COLS - 2, line, ctui_attr(CTUI_PAIR_ERROR, false));
-	ctui_put(4, 2, COLS - 2, "Create one with: pass init GPG-ID", muted);
+	ctui_put(4, 2, COLS - 2,
+		 "Create one with pass-gpd --init GPG-ID, or pass init GPG-ID.",
+		 muted);
 }
 
 static void draw_body(app *a)
@@ -132,6 +145,8 @@ static void draw(app *a)
 	draw_body(a);
 	if (LINES > 1)
 		ctui_statusbar_draw(LINES - 1, left, count, right, 1);
+	if (a->dialog != DIALOG_NONE)
+		ctui_confirm_draw(&a->confirm);
 	pass_gpd_help_draw(&a->help);
 	if (a->pinentry)
 		pass_gpd_pinentry_draw(a->pinentry, LINES, COLS);
@@ -151,8 +166,7 @@ static void load_entries(app *a)
 		say(a, CTUI_TONE_BAD, "out of memory");
 }
 
-/* Leaves the screen to a program of the terminal (gpg's pinentry, git),
- * and takes it back. */
+/* Leaves the screen to the pinentry of gpg-agent, and takes it back. */
 static void suspend(void)
 {
 	def_prog_mode();
@@ -164,6 +178,17 @@ static void resume(void)
 	reset_prog_mode();
 	clearok(stdscr, true);
 	refresh();
+}
+
+/* The suspend hook of gpg, around a signature asked by the pinentry of
+ * gpg-agent. */
+static void suspended(void *data, bool on)
+{
+	(void)data;
+	if (on)
+		suspend();
+	else
+		resume();
 }
 
 /* Decrypts path; the pinentry of gpg-agent gets the terminal when it is
@@ -339,13 +364,60 @@ static void list_key(app *a, int key, pass_gpd_action action)
 	}
 }
 
+/* The answer to the open dialog. */
+static void answer(app *a, bool yes)
+{
+	char error[1024];
+	dialog d = a->dialog;
+
+	a->dialog = DIALOG_NONE;
+	if (d == DIALOG_GIT_INIT && yes) {
+		bool ok =
+		    pass_gpd_git_init(a->store.dir, a->has_gpg ? &a->gpg : NULL,
+				      error, sizeof(error));
+		if (ok) {
+			a->vault.git = true;
+			say(a, CTUI_TONE_OK,
+			    "The store is now a git repository");
+		} else {
+			say(a, CTUI_TONE_BAD, error);
+		}
+	}
+}
+
+static void dialog_key(app *a, int key)
+{
+	ctui_dialog_result r = ctui_confirm_key(&a->confirm, key);
+
+	if (r != CTUI_DIALOG_OPEN)
+		answer(a, r == CTUI_DIALOG_ACCEPTED);
+}
+
+static void dialog_mouse(app *a, const MEVENT *event)
+{
+	if (!(event->bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
+		return;
+	int hit =
+	    ctui_confirm_hit(&a->confirm, LINES, COLS, event->y, event->x);
+	if (hit >= 0)
+		answer(a, hit == 1);
+}
+
+static void ask(app *a, dialog d, const char *question, const char *name)
+{
+	a->dialog = d;
+	ctui_confirm_init(&a->confirm, question, name);
+}
+
 static void mouse(app *a)
 {
 	MEVENT event;
 
 	/* One KEY_MOUSE can stand for several queued events. */
 	while (getmouse(&event) == OK) {
-		if (a->help.open) {
+		if (a->dialog != DIALOG_NONE) {
+			dialog_mouse(a, &event);
+		} else if (a->help.open) {
 			pass_gpd_help_mouse(&a->help, event.y, event.x,
 					    event.bstate, LINES, COLS);
 		} else if (a->entry.open) {
@@ -375,6 +447,10 @@ static bool key_pressed(app *a, int key)
 	pass_gpd_action action = pass_gpd_config_action(a->config, key);
 
 	a->message[0] = '\0';
+	if (a->dialog != DIALOG_NONE) {
+		dialog_key(a, key);
+		return true;
+	}
 	if (a->help.open) {
 		pass_gpd_help_key(&a->help, key, LINES, COLS);
 		return true;
@@ -463,10 +539,21 @@ static void start(app *a)
 					   sizeof(a->store_error));
 	if (a->has_store)
 		load_entries(a);
+	a->vault =
+	    (pass_gpd_vault){.store = &a->store, .gpg = &a->gpg, .data = a};
+	if (a->has_store && a->config->git_enabled) {
+		a->vault.git = pass_gpd_git_is_repo(a->store.dir);
+		if (!a->vault.git)
+			ask(a, DIALOG_GIT_INIT,
+			    "The store is not a git repository. Initialise "
+			    "one to record its changes?",
+			    a->store.dir);
+	}
 	a->has_gpg = pass_gpd_gpg_init(&a->gpg, a->config->pinentry,
 				       ask_passphrase, a, error, sizeof(error));
 	if (!a->has_gpg)
 		say(a, CTUI_TONE_BAD, error);
+	a->gpg.suspend = suspended;
 }
 
 static void stop(app *a)

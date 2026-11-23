@@ -38,6 +38,7 @@ const char *pass_gpd_config_action_name(pass_gpd_action action)
 typedef enum option_kind {
 	OPTION_CHOICE,	 /* a string among choices, stored as its index */
 	OPTION_UNSIGNED, /* an integer from min to max */
+	OPTION_BOOL,	 /* true or false */
 } option_kind;
 
 typedef struct option_spec {
@@ -65,12 +66,18 @@ static const option_spec options[] = {
      .offset = offsetof(pass_gpd_config, clipboard_timeout),
      .comment = "seconds before a copied secret is cleared, 0 = never",
      .max = 86400},
+    {.table = "git",
+     .name = "enabled",
+     .kind = OPTION_BOOL,
+     .offset = offsetof(pass_gpd_config, git_enabled),
+     .comment = "record every change in the git repository of the store, "
+		"offering to create it"},
 };
 
 #define OPTION_COUNT (sizeof(options) / sizeof(options[0]))
 
-static const char *const tables[] = {"keybindings", "theme", "gpg",
-				     "clipboard"};
+static const char *const tables[] = {"keybindings", "theme", "gpg", "clipboard",
+				     "git"};
 
 static int normalize(int key)
 {
@@ -151,6 +158,7 @@ void pass_gpd_config_default(pass_gpd_config *c)
 	c->palette = ctui_palette_default();
 	c->foreground = c->background = -1;
 	c->clipboard_timeout = 45;
+	c->git_enabled = true;
 	for (size_t i = 0; i < PASS_GPD_ACT_COUNT; i++)
 		for (size_t j = 0;
 		     j < PASS_GPD_BINDING_KEYS && actions[i].defaults[j]; j++)
@@ -410,6 +418,13 @@ static bool option_value(pass_gpd_config *c, const option_spec *o,
 		snprintf(message, sizeof(message), "expected %u..%u", o->min,
 			 o->max);
 		return failure(error, cap, o->name, message);
+	case OPTION_BOOL:
+		if (value && json_object_is_type(value, json_type_boolean)) {
+			*(bool *)((char *)c + o->offset) =
+			    json_object_get_boolean(value);
+			return true;
+		}
+		return failure(error, cap, o->name, "expected true or false");
 	}
 	return false;
 }
@@ -453,6 +468,10 @@ static void dump_option(FILE *out, const pass_gpd_config *c,
 		break;
 	case OPTION_UNSIGNED:
 		fprintf(out, "%s = %u\n", o->name, *(const unsigned *)value);
+		break;
+	case OPTION_BOOL:
+		fprintf(out, "%s = %s\n", o->name,
+			*(const bool *)value ? "true" : "false");
 		break;
 	}
 }

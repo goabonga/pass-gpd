@@ -63,6 +63,7 @@ PROTOCOL_SRC := $(PROTOCOLS:%=$(BUILD)/%-protocol.c)
 CLIPBOARD_OBJ := $(BUILD)/clipboard.o $(BUILD)/wayland.o $(BUILD)/x11.o \
 	$(PROTOCOLS:%=$(BUILD)/%-protocol.o)
 LIB_OBJ += $(CLIPBOARD_OBJ)
+LIB_OBJ += $(BUILD)/vault.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
