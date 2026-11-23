@@ -4,6 +4,7 @@
 #include "config.h"
 #include "toml_bridge.h"
 
+#include <arpa/inet.h>
 #include <ctui/terminal.h>
 #include <curses.h>
 #include <errno.h>
@@ -34,6 +35,7 @@ static const action_spec actions[PASS_GPD_ACT_COUNT] = {
     [PASS_GPD_ACT_SAVE] = {"save", {"Ctrl+S"}},
     [PASS_GPD_ACT_OTP] = {"otp", {"o"}},
     [PASS_GPD_ACT_ADD_OTP] = {"add_otp", {"A"}},
+    [PASS_GPD_ACT_SHARE] = {"share", {"s"}},
 };
 
 const char *pass_gpd_config_action_name(pass_gpd_action action)
@@ -46,6 +48,7 @@ typedef enum option_kind {
 	OPTION_CHOICE,	 /* a string among choices, stored as its index */
 	OPTION_UNSIGNED, /* an integer from min to max */
 	OPTION_BOOL,	 /* true or false */
+	OPTION_ADDRESS,	 /* "" or an IPv4 address, in a text of size bytes */
 } option_kind;
 
 typedef struct option_spec {
@@ -55,9 +58,15 @@ typedef struct option_spec {
 	const char *const *choices; /* OPTION_CHOICE, NULL-terminated */
 	const char *comment;	    /* for --dump-config */
 	unsigned min, max;	    /* OPTION_UNSIGNED */
+	size_t size;		    /* OPTION_ADDRESS, bytes with the NUL */
 } option_spec;
 
 static const char *const pinentry_choices[] = {"internal", "gpg", NULL};
+/* In the order of pass_gpd_qr_graphics. */
+static const char *const graphics_choices[] = {"auto", "kitty", "sixel",
+					       "ascii", NULL};
+
+#define TEXT_SIZE(field) sizeof(((pass_gpd_config *)0)->field)
 
 static const option_spec options[] = {
     {.table = "gpg",
@@ -92,12 +101,34 @@ static const option_spec options[] = {
      .offset = offsetof(pass_gpd_config, generate_symbols),
      .comment = "punctuation in generated passwords, not only letters "
 		"and digits"},
+    {.table = "share",
+     .name = "ttl",
+     .kind = OPTION_UNSIGNED,
+     .offset = offsetof(pass_gpd_config, share_ttl),
+     .comment = "seconds a shared secret waits for the phone",
+     .min = 1,
+     .max = 3600},
+    {.table = "share",
+     .name = "address",
+     .kind = OPTION_ADDRESS,
+     .offset = offsetof(pass_gpd_config, share_address),
+     .comment = "IPv4 address to listen on; \"\" = the first network "
+		"interface that is up",
+     .size = TEXT_SIZE(share_address)},
+    {.table = "qr",
+     .name = "graphics",
+     .kind = OPTION_CHOICE,
+     .offset = offsetof(pass_gpd_config, qr_graphics),
+     .choices = graphics_choices,
+     .comment = "how QR codes are drawn: \"auto\", \"kitty\", \"sixel\" "
+		"or \"ascii\""},
 };
 
 #define OPTION_COUNT (sizeof(options) / sizeof(options[0]))
 
 static const char *const tables[] = {"keybindings", "theme", "gpg",
-				     "clipboard",   "git",   "generate"};
+				     "clipboard",   "git",   "generate",
+				     "share",	    "qr"};
 
 static int normalize(int key)
 {
@@ -181,6 +212,8 @@ void pass_gpd_config_default(pass_gpd_config *c)
 	c->git_enabled = true;
 	c->generate_length = 25;
 	c->generate_symbols = true;
+	c->share_ttl = 60;
+	c->qr_graphics = PASS_GPD_QR_AUTO;
 	for (size_t i = 0; i < PASS_GPD_ACT_COUNT; i++)
 		for (size_t j = 0;
 		     j < PASS_GPD_BINDING_KEYS && actions[i].defaults[j]; j++)
@@ -447,6 +480,21 @@ static bool option_value(pass_gpd_config *c, const option_spec *o,
 			return true;
 		}
 		return failure(error, cap, o->name, "expected true or false");
+	case OPTION_ADDRESS: {
+		struct in_addr address;
+		if (valid_string(value) &&
+		    (size_t)json_object_get_string_len(value) < o->size &&
+		    (!json_object_get_string_len(value) ||
+		     inet_pton(AF_INET, json_object_get_string(value),
+			       &address) == 1)) {
+			memcpy((char *)c + o->offset,
+			       json_object_get_string(value),
+			       (size_t)json_object_get_string_len(value) + 1);
+			return true;
+		}
+		return failure(error, cap, o->name,
+			       "expected \"\" or an IPv4 address");
+	}
 	}
 	return false;
 }
@@ -490,6 +538,9 @@ static void dump_option(FILE *out, const pass_gpd_config *c,
 		break;
 	case OPTION_UNSIGNED:
 		fprintf(out, "%s = %u\n", o->name, *(const unsigned *)value);
+		break;
+	case OPTION_ADDRESS:
+		fprintf(out, "%s = \"%s\"\n", o->name, (const char *)value);
 		break;
 	case OPTION_BOOL:
 		fprintf(out, "%s = %s\n", o->name,

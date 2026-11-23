@@ -5,6 +5,7 @@
 #define PASS_GPD_CONFIG_H
 
 #include "gpg.h"
+#include "qr.h"
 
 #include <ctui/theme.h>
 #include <stdbool.h>
@@ -27,6 +28,7 @@ typedef enum pass_gpd_action {
 	PASS_GPD_ACT_SAVE,
 	PASS_GPD_ACT_OTP,
 	PASS_GPD_ACT_ADD_OTP,
+	PASS_GPD_ACT_SHARE,
 	PASS_GPD_ACT_COUNT
 } pass_gpd_action;
 
@@ -41,11 +43,14 @@ typedef struct pass_gpd_config {
 	ctui_palette palette;
 	ctui_style style;
 	int foreground, background;
-	pass_gpd_gpg_pinentry pinentry; /* [gpg] pinentry */
-	unsigned clipboard_timeout;	/* [clipboard] timeout, seconds */
-	bool git_enabled;		/* [git] enabled */
-	unsigned generate_length;	/* [generate] length */
-	bool generate_symbols;		/* [generate] symbols */
+	pass_gpd_gpg_pinentry pinentry;	  /* [gpg] pinentry */
+	unsigned clipboard_timeout;	  /* [clipboard] timeout, seconds */
+	bool git_enabled;		  /* [git] enabled */
+	unsigned generate_length;	  /* [generate] length */
+	bool generate_symbols;		  /* [generate] symbols */
+	unsigned share_ttl;		  /* [share] ttl, seconds */
+	char share_address[64];		  /* [share] address, "" = chosen */
+	pass_gpd_qr_graphics qr_graphics; /* [qr] graphics */
 	char path[4096]; /* the file that was read, empty for the defaults */
 } pass_gpd_config;
 

@@ -13,10 +13,12 @@
 #include "otpdlg.h"
 #include "pass-gpd.h"
 #include "pinentry.h"
+#include "sharedlg.h"
 #include "store.h"
 #include "vault.h"
 
 #include <ctui/dialog.h>
+#include <ctui/image.h>
 #include <ctui/statusbar.h>
 #include <ctui/tabbar.h>
 #include <ctui/text.h>
@@ -47,6 +49,7 @@ typedef enum dialog {
 	DIALOG_PASSWORD,  /* secret: the password of a new entry */
 	DIALOG_RETYPE,	  /* secret: the same again */
 	DIALOG_EDIT,	  /* editor: the whole text of the target */
+	DIALOG_SHARE,	  /* share: a secret of the target, with a phone */
 	DIALOG_OTP_NAME,  /* prompt: the entry of an OTP secret */
 	DIALOG_OTP_URI,	  /* otp: the otpauth:// URI of the secret */
 } dialog;
@@ -58,7 +61,8 @@ typedef enum pending {
 } pending;
 
 #define PASSWORD_MAX 1025
-#define OTP_URI_MAX 2048 /* the longest otpauth:// line read, with its NUL */
+#define OTP_URI_MAX 2048  /* the longest otpauth:// line read, with its NUL */
+#define SHARE_POLL_MS 100 /* how often a running share is served */
 
 typedef struct app {
 	const pass_gpd_config *config;
@@ -75,6 +79,8 @@ typedef struct app {
 	pass_gpd_editdlg editor;
 	pass_gpd_otpdlg otp;
 	pass_gpd_entry entry;
+	pass_gpd_sharedlg share;
+	pass_gpd_entry share_entry; /* the entry being shared */
 	dialog dialog;
 	pending pending;
 	ctui_tone message_tone;
@@ -82,6 +88,7 @@ typedef struct app {
 	char message[256];
 	char store_error[512];
 	char password[PASSWORD_MAX], retype[PASSWORD_MAX];
+	char share_text[PASSWORD_MAX];		     /* what the phone gets */
 	char otp_uri[OTP_URI_MAX];		     /* the URI typed */
 	char hotp_code[PASS_GPD_OTP_DIGITS_MAX + 1]; /* the last one made */
 	pass_gpd_store store;
@@ -227,6 +234,10 @@ static void draw_dialog(app *a)
 	case DIALOG_RETYPE:
 		pass_gpd_pinentry_draw(&a->secret, LINES, COLS);
 		break;
+	case DIALOG_SHARE:
+		pass_gpd_sharedlg_draw(&a->share, a->config->qr_graphics,
+				       time(NULL), LINES, COLS);
+		break;
 	case DIALOG_EDIT:
 		snprintf(hint, sizeof(hint), "%s saves, Esc cancels",
 			 a->config->bindings[PASS_GPD_ACT_SAVE].label);
@@ -279,6 +290,7 @@ static void draw(app *a)
 		pass_gpd_pinentry_draw(a->pinentry, LINES, COLS);
 	ctui_style_end();
 	refresh();
+	ctui_image_flush(NULL);
 }
 
 static void load_entries(app *a)
@@ -463,6 +475,11 @@ static int next_tick(const app *a)
 		double left = a->clear_terminal_at - now_seconds();
 		wait = left <= 0 ? 0 : (int)(left * 1000) + 1;
 	}
+	/* A share running: its server is polled, its countdown redrawn. */
+	if (a->dialog == DIALOG_SHARE && a->share.running &&
+	    a->share.state == PASS_GPD_SHARE_RUNNING &&
+	    (wait < 0 || wait > SHARE_POLL_MS))
+		wait = SHARE_POLL_MS;
 	/* A TOTP code on the screen: redrawn at every second. */
 	if (entry_otp(&a->entry, &otp)) {
 		if (otp.type == PASS_GPD_OTP_TOTP) {
@@ -589,6 +606,11 @@ static void close_dialog(app *a)
 		pass_gpd_editdlg_close(&a->editor);
 	if (a->dialog == DIALOG_OTP_URI)
 		pass_gpd_otpdlg_cancel(&a->otp);
+	if (a->dialog == DIALOG_SHARE) {
+		pass_gpd_sharedlg_close(&a->share);
+		pass_gpd_entry_close(&a->share_entry);
+		explicit_bzero(a->share_text, sizeof(a->share_text));
+	}
 	explicit_bzero(a->password, sizeof(a->password));
 	explicit_bzero(a->retype, sizeof(a->retype));
 	explicit_bzero(a->otp_uri, sizeof(a->otp_uri));
@@ -877,6 +899,8 @@ static void answer(app *a, bool yes)
 	}
 }
 
+static void start_share(app *a);
+
 /* The result of a dialog, after a key or a click. */
 static void dialog_result(app *a, ctui_dialog_result r)
 {
@@ -919,6 +943,12 @@ static void dialog_result(app *a, ctui_dialog_result r)
 	case DIALOG_EDIT:
 		close_dialog(a);
 		break;
+	case DIALOG_SHARE:
+		if (r == CTUI_DIALOG_ACCEPTED)
+			start_share(a);
+		else
+			close_dialog(a);
+		break;
 	case DIALOG_NONE:
 		break;
 	}
@@ -953,6 +983,9 @@ static void dialog_key(app *a, int key)
 			return;
 		}
 		r = pass_gpd_editdlg_key(&a->editor, key, LINES, COLS);
+		break;
+	case DIALOG_SHARE:
+		r = pass_gpd_sharedlg_key(&a->share, key);
 		break;
 	case DIALOG_NONE:
 		break;
@@ -996,6 +1029,10 @@ static void dialog_mouse(app *a, const MEVENT *event)
 	case DIALOG_EDIT:
 		r = pass_gpd_editdlg_mouse(&a->editor, event->y, event->x,
 					   event->bstate, LINES, COLS);
+		break;
+	case DIALOG_SHARE:
+		r = pass_gpd_sharedlg_mouse(&a->share, event->y, event->x,
+					    event->bstate, LINES, COLS);
 		break;
 	case DIALOG_NONE:
 		break;
@@ -1072,6 +1109,84 @@ static void copy_otp(app *a, pass_gpd_entry *entry)
 	explicit_bzero(code, sizeof(code));
 }
 
+/* What the phone gets, made when it asks: the OTP code is current then. */
+static const char *share_content(void *data)
+{
+	app *a = data;
+	size_t len;
+	const char *password;
+
+	explicit_bzero(a->share_text, sizeof(a->share_text));
+	if (pass_gpd_sharedlg_choice(&a->share) == PASS_GPD_SHARE_OTP) {
+		if (!otp_code(a, &a->share_entry, a->share_text,
+			      sizeof(a->share_text)))
+			return NULL;
+		/* A HOTP counter changed: the open entry shows it. */
+		if (a->entry.open &&
+		    !strcmp(a->entry.name, a->share_entry.name)) {
+			pass_gpd_secret text;
+			bool revealed = a->entry.revealed;
+			if (secret_copy(&text, a->share_entry.text.data,
+					a->share_entry.text.len)) {
+				pass_gpd_entry_open(&a->entry,
+						    a->share_entry.name, &text);
+				a->entry.revealed = revealed;
+			}
+		}
+		return a->share_text;
+	}
+	password = pass_gpd_entry_password(&a->share_entry, &len);
+	if (pass_gpd_entry_is_otp(&a->share_entry) ||
+	    len >= sizeof(a->share_text))
+		return NULL;
+	memcpy(a->share_text, password, len);
+	return a->share_text;
+}
+
+static void start_share(app *a)
+{
+	const char *address = a->config->share_address;
+
+	pass_gpd_sharedlg_start(&a->share, address[0] ? address : NULL,
+				a->config->share_ttl, share_content, a);
+}
+
+/* Opens the share dialog on the entry name. */
+static void open_share(app *a, const char *name)
+{
+	pass_gpd_otp otp;
+	pass_gpd_secret text;
+
+	if (a->entry.open && !strcmp(a->entry.name, name)) {
+		if (!secret_copy(&text, a->entry.text.data, a->entry.text.len))
+			return;
+		pass_gpd_entry_open(&a->share_entry, name, &text);
+	} else if (!decrypt_entry(a, name, &a->share_entry)) {
+		return;
+	}
+	bool has_otp = entry_otp(&a->share_entry, &otp);
+	pass_gpd_otp_wipe(&otp);
+	/* An OTP entry has no password. */
+	bool has_password = !pass_gpd_entry_is_otp(&a->share_entry);
+	if (!has_password && !has_otp) {
+		pass_gpd_entry_close(&a->share_entry);
+		say(a, CTUI_TONE_BAD, "The entry has nothing to share");
+		return;
+	}
+	pass_gpd_sharedlg_open(&a->share, name, has_password, has_otp);
+	a->dialog = DIALOG_SHARE;
+}
+
+/* Serves the phone and wipes what it got once the share is over. */
+static void step_share(app *a)
+{
+	if (a->dialog != DIALOG_SHARE || !a->share.running)
+		return;
+	if (pass_gpd_sharedlg_step(&a->share, time(NULL)) !=
+	    PASS_GPD_SHARE_RUNNING)
+		explicit_bzero(a->share_text, sizeof(a->share_text));
+}
+
 /* The entry an action applies to: the open one, else the selected one. */
 static const char *target(app *a)
 {
@@ -1122,6 +1237,10 @@ static bool change_key(app *a, pass_gpd_action action)
 			ask_name(a, DIALOG_RENAME, "New name of the entry",
 				 name);
 		}
+		return true;
+	case PASS_GPD_ACT_SHARE:
+		if (name)
+			open_share(a, name);
 		return true;
 	case PASS_GPD_ACT_DELETE:
 		if (name) {
@@ -1206,11 +1325,13 @@ static int loop(app *a)
 		int key = getch();
 		if (key == ERR && wait < 0)
 			return 1;
-		if (key == ERR)
+		step_share(a);
+		if (key == ERR) {
 			tick(a);
-		else if (key == KEY_RESIZE)
+		} else if (key == KEY_RESIZE) {
+			ctui_image_pixels_reset();
 			clearok(stdscr, true);
-		else if (key == KEY_MOUSE)
+		} else if (key == KEY_MOUSE)
 			mouse(a);
 		else if (!key_pressed(a, key))
 			return 0;
@@ -1268,6 +1389,7 @@ static void start(app *a)
 		load_entries(a);
 	mlock(a->password, sizeof(a->password));
 	mlock(a->retype, sizeof(a->retype));
+	mlock(a->share_text, sizeof(a->share_text));
 	mlock(a->otp_uri, sizeof(a->otp_uri));
 	a->vault = (pass_gpd_vault){.store = &a->store,
 				    .gpg = &a->gpg,
