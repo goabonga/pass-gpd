@@ -52,6 +52,20 @@ is added as a new line, or replaces its \fBotpauth://\fR line, like
 .BR pass-otp .
 \fBEsc\fR, or a click on the close button, cancels at any step.
 .PP
+The share action shares the password or the OTP code of an entry with a
+phone, without typing it: pass-gpd asks which (only the code for an OTP
+entry), then serves it once over
+HTTP on the local network behind a random 128-bit link, shown with its QR
+code and a one-time code of six digits. The phone scanning it gets a page
+asking that code; with the right code it gets the secret (an OTP code is
+made at that moment), masked until it is shown, with a button that copies
+it. Three wrong codes block the share. Once served, the link stops
+working, as it does after its time to live. The dialog shows the seconds
+left and whether the secret was served, the link expired or the share was
+blocked; closing it stops the server. Anyone on the network who reads
+both the link and the code before the phone can get the secret: share on
+a trusted network.
+.PP
 The store can be changed like with
 .BR pass :
 adding an entry asks its name (folders are created as needed), then its
@@ -162,6 +176,10 @@ Copy the OTP code of the open or selected entry.
 Add an OTP entry, or an OTP secret to an entry; \fBEsc\fR or the close
 button cancels.
 .TP
+.B s
+Share the password or the OTP code of the open or selected entry with a
+phone; \fBEsc\fR or the close button stops sharing.
+.TP
 .BR Ctrl+S ", " Esc
 In the editor, save or drop the changes.
 .TP
@@ -202,7 +220,7 @@ pass-gpd \-\-check\-config
 \fB[keybindings]\fR
 Binds each action (\fBhelp\fR, \fBquit\fR, \fBopen\fR, \fBfilter\fR,
 \fBreveal\fR, \fBcopy\fR, \fBadd\fR, \fBedit\fR, \fBrename\fR,
-\fBdelete\fR, \fBsave\fR, \fBotp\fR, \fBadd_otp\fR) to a shortcut or to a list of up
+\fBdelete\fR, \fBsave\fR, \fBotp\fR, \fBadd_otp\fR, \fBshare\fR) to a shortcut or to a list of up
 to four: a printable character (\fBq\fR, \fB?\fR), \fBCtrl+A\fR to
 \fBCtrl+Z\fR, \fBF1\fR to \fBF24\fR, \fBUp\fR, \fBDown\fR, \fBLeft\fR,
 \fBRight\fR, \fBHome\fR, \fBEnd\fR, \fBPageUp\fR, \fBPageDown\fR,
@@ -237,6 +255,17 @@ the changes in git nor offers to create the repository, nor makes one with
 Sets the generated passwords: \fBlength\fR (\fB25\fR by default,
 \fB1\fR to \fB1024\fR) and \fBsymbols\fR (\fBtrue\fR by default;
 \fBfalse\fR keeps letters and digits only).
+.TP
+\fB[share]\fR
+Sets \fBttl\fR, the seconds a shared secret waits for the phone
+(\fB60\fR by default, \fB1\fR to \fB3600\fR), and \fBaddress\fR, the
+IPv4 address to listen on (\fB""\fR, the default, picks the first network
+interface that is up, else \fB127.0.0.1\fR).
+.TP
+\fB[qr]\fR
+Sets \fBgraphics\fR, how QR codes are drawn: \fB"auto"\fR (the default:
+pixels on terminals that support the Kitty or Sixel graphics, else text),
+\fB"kitty"\fR, \fB"sixel"\fR or \fB"ascii"\fR (text).
 .SH "EXIT STATUS"
 .TP
 .B 0
