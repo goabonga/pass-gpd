@@ -416,6 +416,41 @@ static void test_fallback(void)
 	configure_agent(agent_conf);
 }
 
+static void test_loopback_probe(void)
+{
+	pass_gpd_gpg g;
+	asker a = {.answers = {"secret"}};
+	char error[512] = "";
+
+	/* The agent allows the loopback pinentry: nothing changes. */
+	CHECK(pass_gpd_gpg_init(&g, PASS_GPD_GPG_PINENTRY_INTERNAL, ask, &a,
+				error, sizeof(error)));
+	CHECK(!pass_gpd_gpg_check_loopback(&g));
+	CHECK(g.mode == PASS_GPD_GPG_PINENTRY_INTERNAL && !g.fell_back);
+	pass_gpd_gpg_free(&g);
+
+	/* It refuses it: known before anything is decrypted, so that a
+	 * working pinentry of the agent is not used behind the back of the
+	 * interface. */
+	configure_agent("no-allow-loopback-pinentry\n"
+			"pinentry-program /bin/false\n");
+	CHECK(pass_gpd_gpg_init(&g, PASS_GPD_GPG_PINENTRY_INTERNAL, ask, &a,
+				error, sizeof(error)));
+	CHECK(pass_gpd_gpg_check_loopback(&g));
+	CHECK(g.fell_back && g.mode == PASS_GPD_GPG_PINENTRY_GPG);
+	CHECK(pass_gpd_gpg_check_loopback(&g)); /* asked once, remembered */
+	CHECK(a.calls == 0);
+	pass_gpd_gpg_free(&g);
+
+	/* The gpg mode never asks. */
+	CHECK(pass_gpd_gpg_init(&g, PASS_GPD_GPG_PINENTRY_GPG, NULL, NULL,
+				error, sizeof(error)));
+	CHECK(!pass_gpd_gpg_check_loopback(&g));
+	CHECK(!g.fell_back);
+	pass_gpd_gpg_free(&g);
+	configure_agent(agent_conf);
+}
+
 static void test_secret(void)
 {
 	pass_gpd_secret s = {0};
@@ -478,6 +513,7 @@ int main(void)
 	test_sign();
 	test_errors();
 	test_fallback();
+	test_loopback_probe();
 	test_secret();
 	failures += cleanup();
 	if (failures) {
