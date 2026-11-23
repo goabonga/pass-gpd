@@ -59,12 +59,13 @@ $(BUILD):
 # Unit tests, built with the address and undefined behaviour sanitizers.
 # Non-PIE keeps the executable outside the ASan shadow range on hardened kernels.
 # Disable them with `make test SANITIZE=` where the platform rejects them.
-test: $(BUILD)/test_cli $(BUILD)/test_config $(BUILD)/test_help $(BUILD)/test_otp $(BUILD)/test_qr $(BUILD)/pass-gpd ## Run the unit, interface and install tests.
+test: $(BUILD)/test_cli $(BUILD)/test_config $(BUILD)/test_help $(BUILD)/test_otp $(BUILD)/test_qr $(BUILD)/test_share $(BUILD)/pass-gpd ## Run the unit, interface and install tests.
 	$(BUILD)/test_cli
 	$(BUILD)/test_config
 	$(BUILD)/test_help
 	$(BUILD)/test_otp
 	$(BUILD)/test_qr
+	$(BUILD)/test_share
 	$(PYTHON) tests/test_ui.py $(BUILD)/pass-gpd
 	sh tests/test-install.sh
 
@@ -87,6 +88,10 @@ $(BUILD)/test_otp: tests/test_otp.c src/otp.c include/otp.h | $(BUILD)
 $(BUILD)/test_qr: tests/test_qr.c src/qr.c $(HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all) \
 		$(LDFLAGS) -o $@ tests/test_qr.c src/qr.c $(LDLIBS)
+
+$(BUILD)/test_share: tests/test_share.c src/share.c $(HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all) \
+		$(LDFLAGS) -o $@ tests/test_share.c src/share.c
 
 format: ## Format the sources with clang-format.
 	clang-format -i $(SOURCES)
