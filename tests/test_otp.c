@@ -324,6 +324,54 @@ static void test_increment(void)
 	CHECK(!pass_gpd_otp_increment("no uri here\n", out, sizeof(out)));
 }
 
+/* pass_gpd_otp_set() of text, checked against want and its replacement. */
+static bool set_is(const char *text, const char *uri, const char *want,
+		   bool replaced)
+{
+	char out[256];
+	bool r = !replaced;
+	size_t n =
+	    pass_gpd_otp_set(text, strlen(text), uri, out, sizeof(out), &r);
+
+	return n == strlen(want) && !strcmp(out, want) && r == replaced;
+}
+
+static void test_set(void)
+{
+	const char *uri = "otpauth://totp/n?secret=MY";
+	char small[8] = "kept";
+	bool replaced = true;
+
+	/* A new entry, like pass otp insert. */
+	CHECK(set_is("", uri, "otpauth://totp/n?secret=MY\n", false));
+	CHECK(set_is("\n\n", uri, "otpauth://totp/n?secret=MY\n", false));
+	/* Appended after the password and the metadata, like pass otp append.
+	 */
+	CHECK(set_is("hunter2\nlogin: me\n\n", uri,
+		     "hunter2\nlogin: me\notpauth://totp/n?secret=MY\n",
+		     false));
+	CHECK(set_is("hunter2", uri, "hunter2\notpauth://totp/n?secret=MY\n",
+		     false));
+	/* Every otpauth:// line replaced, the other lines kept. */
+	CHECK(set_is("pw\notpauth://hotp/o?secret=MZ&counter=1\r\nurl: x\n"
+		     "otpauth://totp/p?secret=MZ\n",
+		     uri,
+		     "pw\notpauth://totp/n?secret=MY\nurl: x\n"
+		     "otpauth://totp/n?secret=MY\n",
+		     true));
+	CHECK(set_is("otpauth://totp/old?secret=MZ\n", uri,
+		     "otpauth://totp/n?secret=MY\n", true));
+	/* " otpauth://" is not an OTP line. */
+	CHECK(set_is("pw\n otpauth://x\n", uri,
+		     "pw\n otpauth://x\notpauth://totp/n?secret=MY\n", false));
+	/* Only counted when out is too small or NULL. */
+	CHECK(pass_gpd_otp_set("pw\n", 3, uri, small, sizeof(small),
+			       &replaced) == strlen(uri) + 4);
+	CHECK(!strcmp(small, "kept") && !replaced);
+	CHECK(pass_gpd_otp_set("pw\n", 3, uri, NULL, 0, NULL) ==
+	      strlen(uri) + 4);
+}
+
 int main(void)
 {
 	test_rfc4226();
@@ -334,6 +382,7 @@ int main(void)
 	test_remaining();
 	test_find();
 	test_increment();
+	test_set();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

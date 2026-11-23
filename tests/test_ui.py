@@ -7,6 +7,8 @@
 import base64
 import codecs
 import fcntl
+import hashlib
+import hmac
 import os
 import pty
 import re
@@ -1081,6 +1083,291 @@ class EditTests(Pty):
         self.quit(pid, master)
         self.assertTrue(self.entry("short")[:8].isalnum())
         self.assertEqual(self.log(), ["Initial."])
+
+
+def hotp(secret, counter, digits=6):
+    key = base64.b32decode(secret)
+    mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = mac[-1] & 15
+    value = struct.unpack(">I", mac[offset:offset + 4])[0] & 0x7FFFFFFF
+    return str(value % 10 ** digits).zfill(digits)
+
+
+SECRET = "JBSWY3DPEHPK3PXP"
+OTP_ENTRIES = {
+    "totp/site": f"pw-totp\notpauth://totp/Example:alice?secret={SECRET}&issuer=Example\n",
+    "hotp/site": f"pw-hotp\nlogin: bob\notpauth://hotp/Example:bob?secret={SECRET}&counter=5\n",
+    "plain": "pw-plain\n",
+}
+
+
+def totp_codes():
+    """The TOTP codes of SECRET around now, whatever the second."""
+    now = int(time.time()) // 30
+    return {hotp(SECRET, now + d) for d in (-1, 0, 1)}
+
+
+class OtpTests(TerminalClipboard, Pty):
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(OTP_ENTRIES)
+        quiet("git", "-C", self.store, "add", "-A", env=KEYRING.env)
+        quiet("git", "-C", self.store, "commit", "-q", "-m", "Initial.",
+              env=KEYRING.env)
+        self.configure_clipboard(0)
+
+    def totp_codes(self):
+        return totp_codes()
+
+    def open_entry(self, downs):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"\x1bOB" * downs + b"\r")
+        self.read_until(master, b"OTP")
+        return pid, master
+
+    def otp_line(self):
+        return [line for line in self.screen.text().split("\n")
+                if line.startswith(" OTP")][0]
+
+    def test_shows_the_totp_code_and_its_countdown(self):
+        pid, master = self.open_entry(2)  # hotp, plain, totp
+        self.read_until(master, b"s left")
+        line = self.otp_line()
+        self.assertTrue(any(code in line for code in self.totp_codes()), line)
+        # The password stays masked, the URI is shown in clear.
+        self.read_until(master, OTP_ENTRIES["totp/site"].split("\n")[1].encode())
+        self.assertIn(b"Password  ************", self.shown())
+        self.assertNotIn(b"pw-totp", self.shown())
+        # Redrawn every second without a key.
+        end = time.monotonic() + 3
+        while self.otp_line() == line and time.monotonic() < end:
+            self.still_running(pid, master, 0.1)
+        self.assertNotEqual(self.otp_line(), line)
+        os.write(master, b"r")
+        self.read_until(master, b"pw-totp")
+        os.write(master, b"o")
+        self.read_until(master, b"Copied the OTP code of totp/site")
+        self.assertIn(self.clipboard(), self.totp_codes())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_a_hotp_code_increments_the_counter(self):
+        pid, master = self.open_entry(0)
+        self.read_until(master, b"counter 5")
+        os.write(master, b"o")
+        self.read_until(master, b"Copied the OTP code of hotp/site")
+        self.read_until(master, b"(counter 6)")
+        self.assertEqual(self.clipboard(), hotp(SECRET, 6))
+        self.read_until(master, hotp(SECRET, 6).encode())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        text = KEYRING.decrypt(os.path.join(self.store, "hotp/site.gpg"))
+        self.assertEqual(text, OTP_ENTRIES["hotp/site"].replace("counter=5", "counter=6"))
+        log = subprocess.run(["git", "-C", self.store, "log", "--format=%s"],
+                             env=KEYRING.env, capture_output=True, text=True).stdout
+        self.assertEqual(log.splitlines()[0], "Increment HOTP counter for hotp/site.")
+
+    def test_copies_the_code_from_the_list(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"\x1bOB\x1bOBo")
+        self.read_until(master, b"Copied the OTP code of totp/site")
+        self.assertIn(self.clipboard(), self.totp_codes())
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_an_entry_without_otp(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"3/3")
+        os.write(master, b"\x1bOBo")
+        self.read_until(master, b"The entry has no otpauth:// line")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+TOTP_URI = f"otpauth://totp/Ex:carol?secret={SECRET}"
+NEW_URI = f"otpauth://totp/New:frank?secret={SECRET}&issuer=New"
+OTP_ONLY_ENTRIES = {
+    "otp/counter": f"otpauth://hotp/Ex:dan?secret={SECRET}&counter=2\n",
+    "otp/site": TOTP_URI + "\nnote: kept\n",
+    "web/mixed": "pw-mixed\nlogin: eve\n",
+    "web/withotp": "pw-old\notpauth://totp/Old:x?secret=MZXW6YTB\nnote\n",
+}
+
+
+class OtpEntryTests(TerminalClipboard, Pty):
+    """Entries whose first line is an otpauth:// URI, and the dialog adding
+    an OTP secret."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(OTP_ONLY_ENTRIES)
+        quiet("git", "-C", self.store, "add", "-A", env=KEYRING.env)
+        quiet("git", "-C", self.store, "commit", "-q", "-m", "Initial.",
+              env=KEYRING.env)
+        self.configure_clipboard(0)
+
+    def log(self):
+        return subprocess.run(["git", "-C", self.store, "log", "--format=%s"],
+                              env=KEYRING.env, capture_output=True,
+                              text=True).stdout.splitlines()
+
+    def entry(self, name):
+        return KEYRING.decrypt(os.path.join(self.store, name + ".gpg"))
+
+    def started(self, downs=0, rows=24):
+        pid, master = self.spawn(rows=rows)
+        self.read_until(master, b"4/4")
+        os.write(master, b"\x1bOB" * downs)
+        return pid, master
+
+    def quit(self, pid, master):
+        time.sleep(0.2)  # past the escape delay
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def ask_uri(self, master, name=None):
+        """A, then the name (None: the one proposed), up to the URI."""
+        os.write(master, b"A")
+        self.read_until(master, b"Name of the entry of the OTP secret")
+        if name:
+            os.write(master, name.encode())
+        os.write(master, b"\r")
+        self.read_until(master, b"Add an OTP secret")
+
+    def test_an_otp_entry_shows_its_code_and_uri(self):
+        pid, master = self.started(1)
+        os.write(master, b"\r")
+        self.read_until(master, b"s left")
+        text = self.screen.text()
+        self.assertNotIn("Password", text)
+        self.assertNotIn("*****", text)
+        line = [l for l in text.split("\n") if l.startswith(" OTP")][0]
+        self.assertTrue(any(code in line for code in totp_codes()), line)
+        self.assertIn(" URI       " + TOTP_URI, text)
+        self.assertIn("note: kept", text)
+        os.write(master, b"r")
+        self.read_until(master, b"An OTP entry has no password to reveal")
+        self.assertNotIn("Password", self.screen.text())
+        # c copies the code: an OTP entry has no password.
+        os.write(master, b"c")
+        self.read_until(master, b"Copied the OTP code of otp/site")
+        self.assertIn(self.clipboard(), totp_codes())
+        self.quit(pid, master)
+
+    def test_c_in_the_list_makes_the_next_hotp_code(self):
+        pid, master = self.started(0)
+        os.write(master, b"c")
+        self.read_until(master, b"Copied the OTP code of otp/counter")
+        self.assertEqual(self.clipboard(), hotp(SECRET, 3))
+        self.quit(pid, master)
+        self.assertEqual(self.entry("otp/counter"),
+                         OTP_ONLY_ENTRIES["otp/counter"].replace("counter=2", "counter=3"))
+        self.assertEqual(self.log()[0], "Increment HOTP counter for otp/counter.")
+
+    def test_adds_an_otp_entry(self):
+        pid, master = self.started()
+        self.ask_uri(master, "new/otp")
+        self.read_until(master, b"otpauth:// URI of the new OTP entry new/otp")
+        os.write(master, b"nope\r")
+        self.read_until(master, b"not an otpauth:// URI")
+        self.assertTrue(self.still_running(pid, master))
+        self.assertIn(b"Add an OTP secret", self.shown())
+        os.write(master, b"\x7f" * 4 + b"otpauth://totp/x?issuer=Y\r")
+        self.read_until(master, b"missing secret")
+        # The URI is visible while it is typed.
+        self.assertIn(b"otpauth://totp/x?issuer=Y", self.shown())
+        os.write(master, b"\x7f" * 25 + NEW_URI.encode() + b"\r")
+        self.read_until(master, b"Added the OTP entry new/otp")
+        self.read_until(master, b"s left")
+        self.assertIn(b" URI       " + NEW_URI.encode(), self.shown())
+        self.quit(pid, master)
+        self.assertEqual(self.entry("new/otp"), NEW_URI + "\n")
+        self.assertEqual(self.log()[0], "Add OTP secret for new/otp to store.")
+
+    def test_adding_to_an_open_entry_keeps_its_password(self):
+        pid, master = self.started(2)
+        os.write(master, b"\r")
+        self.read_until(master, b"login: eve")
+        self.ask_uri(master)  # the open entry is proposed
+        self.read_until(master, b"otpauth:// URI of web/mixed; its password is kept")
+        os.write(master, NEW_URI.encode() + b"\r")
+        self.read_until(master, b"Added the OTP secret to web/mixed")
+        self.read_until(master, b"s left")
+        self.assertIn(b"Password  ************", self.shown())
+        self.assertIn(NEW_URI.encode(), self.shown())
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/mixed"),
+                         "pw-mixed\nlogin: eve\n" + NEW_URI + "\n")
+        self.assertEqual(self.log()[0], "Append OTP secret for web/mixed.")
+
+    def test_adding_to_an_entry_with_otp_replaces_its_uri(self):
+        pid, master = self.started(3)
+        self.ask_uri(master, "web/withotp")
+        os.write(master, NEW_URI.encode() + b"\r")
+        self.read_until(master, b"Replaced the OTP secret of web/withotp")
+        self.quit(pid, master)
+        self.assertEqual(self.entry("web/withotp"),
+                         "pw-old\n" + NEW_URI + "\nnote\n")
+        self.assertEqual(self.log()[0], "Replace OTP secret for web/withotp.")
+
+    def test_esc_cancels_the_name(self):
+        pid, master = self.started()
+        os.write(master, b"A")
+        self.read_until(master, b"Name of the entry of the OTP secret")
+        os.write(master, b"\x1b")
+        self.quit(pid, master)  # quits only once the prompt is closed
+
+    def test_esc_cancels_the_uri(self):
+        pid, master = self.started()
+        self.ask_uri(master, "new/otp")
+        os.write(master, NEW_URI.encode())
+        self.read_until(master, NEW_URI[-20:].encode())
+        os.write(master, b"\x1b")
+        self.quit(pid, master)
+        self.assertFalse(os.path.exists(os.path.join(self.store, "new/otp.gpg")))
+        self.assertEqual(self.log(), ["Initial."])
+
+    def test_the_close_button_cancels_the_name(self):
+        y, x = cell("prompt", "Name of the entry of the OTP secret", "24", "80")
+        pid, master = self.started()
+        os.write(master, b"A")
+        self.read_until(master, b"Name of the entry of the OTP secret")
+        os.write(master, click(y, x))
+        self.quit(pid, master)  # quits only once the prompt is closed
+
+    def test_the_close_button_cancels_the_uri(self):
+        helper = os.path.join(os.path.dirname(BINARY), "test_otpdlg")
+        y, x = (int(n) + 1 for n in subprocess.run(
+            [helper, "--close", "24", "80"], capture_output=True,
+            check=True).stdout.split())
+        pid, master = self.started()
+        self.ask_uri(master, "new/otp")
+        os.write(master, NEW_URI.encode())
+        self.read_until(master, NEW_URI[-20:].encode())
+        os.write(master, click(y, x))
+        self.quit(pid, master)
+        self.assertFalse(os.path.exists(os.path.join(self.store, "new/otp.gpg")))
+
+    def test_the_shortcuts_list_add_otp(self):
+        pid, master = self.started(rows=50)
+        os.write(master, b"\x1bOP")
+        self.read_until(master, b"A           Add an OTP entry")
+        self.assertIn(b"A           Add or replace the OTP", self.shown())
+        os.write(master, b"\x1b")
+        self.quit(pid, master)
+
+    def test_the_configuration_binds_add_otp(self):
+        self.configure('[clipboard]\ntimeout = 0\n[keybindings]\nadd_otp = "O"\n')
+        pid, master = self.started()
+        os.write(master, b"A")
+        self.assertTrue(self.still_running(pid, master))
+        self.assertNotIn(b"Name of the entry of the OTP secret", self.shown())
+        os.write(master, b"O")
+        self.read_until(master, b"Name of the entry of the OTP secret")
+        os.write(master, b"\x1b")
+        self.quit(pid, master)
 
 
 if __name__ == "__main__":

@@ -309,6 +309,9 @@ static void test_messages(void)
 	    {PASS_GPD_GIT_REMOVE, "Remove web/a from store."},
 	    {PASS_GPD_GIT_RENAME, "Rename web/a to web/b."},
 	    {PASS_GPD_GIT_HOTP, "Increment HOTP counter for web/a."},
+	    {PASS_GPD_GIT_OTP_ADD, "Add OTP secret for web/a to store."},
+	    {PASS_GPD_GIT_OTP_APPEND, "Append OTP secret for web/a."},
+	    {PASS_GPD_GIT_OTP_REPLACE, "Replace OTP secret for web/a."},
 	};
 	char out[128];
 

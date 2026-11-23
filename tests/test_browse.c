@@ -199,6 +199,26 @@ static void test_entry_without_metadata(void)
 	CHECK(pass_gpd_entry_rows(2) == 0);
 }
 
+static void test_otp_entry(void)
+{
+	pass_gpd_entry e = {0};
+	pass_gpd_secret s = secret("otpauth://totp/a?secret=MY\nnote\n");
+
+	CHECK(!pass_gpd_entry_is_otp(&e));
+	pass_gpd_entry_open(&e, "otp/a", &s);
+	CHECK(pass_gpd_entry_is_otp(&e));
+	CHECK(pass_gpd_entry_lines(&e) == 1 && line_is(&e, 0, "note"));
+	pass_gpd_entry_close(&e);
+	s = secret("hunter2\notpauth://totp/a?secret=MY\n");
+	pass_gpd_entry_open(&e, "mixed/a", &s);
+	CHECK(!pass_gpd_entry_is_otp(&e));
+	pass_gpd_entry_close(&e);
+	s = secret("otpauth:/");
+	pass_gpd_entry_open(&e, "short", &s);
+	CHECK(!pass_gpd_entry_is_otp(&e));
+	pass_gpd_entry_close(&e);
+}
+
 int main(void)
 {
 	test_match();
@@ -208,6 +228,7 @@ int main(void)
 	test_empty();
 	test_entry();
 	test_entry_without_metadata();
+	test_otp_entry();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

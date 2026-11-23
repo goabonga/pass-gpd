@@ -78,6 +78,10 @@ static void test_defaults(void)
 	CHECK(pass_gpd_config_action(&c, 'd') == PASS_GPD_ACT_DELETE);
 	CHECK(pass_gpd_config_action(&c, 19) == PASS_GPD_ACT_SAVE);
 	CHECK(c.generate_length == 25 && c.generate_symbols);
+	CHECK(pass_gpd_config_action(&c, 'o') == PASS_GPD_ACT_OTP);
+	CHECK(pass_gpd_config_action(&c, 'A') == PASS_GPD_ACT_ADD_OTP);
+	CHECK(strcmp(pass_gpd_config_action_name(PASS_GPD_ACT_ADD_OTP),
+		     "add_otp") == 0);
 }
 
 static void test_generate(void)
@@ -192,6 +196,8 @@ static void test_errors(void)
 	    {"[generate]\nlength = 0\n", "length: expected 1..1024"},
 	    {"[generate]\nlength = 1025\n", "length: expected 1..1024"},
 	    {"[generate]\nsymbols = 1\n", "symbols: expected true or false"},
+	    {"[keybindings]\notp = \"c\"\n",
+	     "keybindings: conflict between copy and otp"},
 	    {"[keybindings]\nsave = \"a\"\n",
 	     "keybindings: conflict between add and save"},
 	    {"[keybindings]\ncopy = \"r\"\n",

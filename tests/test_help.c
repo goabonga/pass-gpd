@@ -109,6 +109,18 @@ static void test_edit_shortcuts(void)
 	CHECK(lists(&help, "Cancel the changes", "Esc"));
 }
 
+static void test_otp_shortcuts(void)
+{
+	pass_gpd_help help;
+
+	pass_gpd_help_open(&help);
+	CHECK(lists(&help, "Copy the OTP code of the selected entry", "o"));
+	CHECK(lists(&help, "Copy the OTP code", "o"));
+	CHECK(lists(&help, "Add an OTP entry, or an OTP secret to an entry",
+		    "A"));
+	CHECK(lists(&help, "Add or replace the OTP secret of the entry", "A"));
+}
+
 static void test_question_keys(void)
 {
 	pass_gpd_help help;
@@ -234,6 +246,7 @@ int main(int argc, char **argv)
 	test_clipboard_shortcuts();
 	test_question_keys();
 	test_edit_shortcuts();
+	test_otp_shortcuts();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;
