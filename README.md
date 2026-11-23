@@ -10,7 +10,9 @@ A terminal password and OTP manager compatible with the pass password store.
 
 - a C11 compiler (gcc or clang) and a C++11 compiler (g++ or clang++);
 - [ctui](https://github.com/goabonga/ctui) >= 0.2.0, ncursesw, json-c,
-  toml11, gpgme, libgcrypt and libqrencode, found with `pkg-config`;
+  toml11, gpgme, libgcrypt, libqrencode, libxcb and wayland-client, found
+  with `pkg-config`, with `wayland-scanner` and wayland-protocols to
+  build;
 - GnuPG (`gpg` and `gpg-agent`) at run time, with the keys of the store;
 - Python 3 for the interface tests.
 
@@ -40,6 +42,25 @@ pinentry of `gpg-agent`: when the agent refuses it
 ask with its own pinentry. With `[gpg] pinentry = "gpg"`, the agent always
 asks with its own pinentry, which gets the terminal while it runs.
 
+`c` copies the password of the open or selected entry to the clipboard,
+without running any other program:
+
+- through the terminal, with an OSC 52 sequence, locally or over ssh,
+  when the terminal accepts it; in tmux, through its passthrough, which
+  needs `set -g allow-passthrough on`: the password goes straight to the
+  terminals and never into a tmux buffer, so `prefix ]` does not paste it
+  (the terminal's paste does);
+- under Wayland, to the clipboard of a compositor offering
+  `ext-data-control-v1` or `wlr-data-control-unstable-v1`, and under X11
+  to the `CLIPBOARD` selection; a pass-gpd process started in the
+  background holds it.
+
+Like `pass -c`, the clipboard is cleared after 45 seconds
+(`[clipboard] timeout`): the Wayland or X11 clipboard even when pass-gpd
+has quit, unless another program took it since; the terminal clipboard
+after the timeout, or when pass-gpd quits before it. When nothing could
+take the copy, pass-gpd says so.
+
 pass-gpd forbids core dumps and the tracing of its process, so that
 decrypted secrets never reach the disk.
 
@@ -55,6 +76,7 @@ decrypted secrets never reach the disk.
 | `/` | filter the entries; `Enter` keeps the filter, `Esc` clears it |
 | `Esc` | clear the filter; in an entry, go back to the entries |
 | `r` | in an entry, show or hide the password |
+| `c` | copy the password of the open or selected entry |
 | `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
 The keys can be changed in the [configuration](#configuration).
@@ -72,7 +94,7 @@ pass-gpd --check-config                                    # validate the file
 ```
 
 `[keybindings]` binds each action (`help`, `quit`, `open`, `filter`,
-`reveal`) to a shortcut or to a list of up to four: a printable character
+`reveal`, `copy`) to a shortcut or to a list of up to four: a printable character
 (`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1` to `F24`, `Up`, `Down`, `Left`,
 `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Enter`, `Tab`, `Space`,
 `Backspace` or `Delete`. An empty list disables an
@@ -86,6 +108,9 @@ xterm-256 index (`-1` is the terminal default), a colour name (`red`,
 
 `[gpg]` sets `pinentry`: `"internal"` (the default) asks the passphrase in
 pass-gpd, `"gpg"` lets `gpg-agent` ask it with its own pinentry.
+
+`[clipboard]` sets `timeout`, the seconds before a copied secret is
+cleared (`0` never clears it, at most `86400`).
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.

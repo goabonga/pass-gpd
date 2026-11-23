@@ -5,6 +5,7 @@ quit = ["q", "Ctrl+Q"]
 open = ["Enter"]
 filter = ["/"]
 reveal = ["r"]
+copy = ["c"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]
@@ -29,3 +30,7 @@ black = 16
 [gpg]
 # "internal" asks the passphrase in pass-gpd, "gpg" uses the pinentry of gpg-agent
 pinentry = "internal"
+
+[clipboard]
+# seconds before a copied secret is cleared, 0 = never
+timeout = 45
