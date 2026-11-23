@@ -59,11 +59,12 @@ $(BUILD):
 # Unit tests, built with the address and undefined behaviour sanitizers.
 # Non-PIE keeps the executable outside the ASan shadow range on hardened kernels.
 # Disable them with `make test SANITIZE=` where the platform rejects them.
-test: $(BUILD)/test_cli $(BUILD)/test_config $(BUILD)/test_help $(BUILD)/test_otp $(BUILD)/pass-gpd ## Run the unit, interface and install tests.
+test: $(BUILD)/test_cli $(BUILD)/test_config $(BUILD)/test_help $(BUILD)/test_otp $(BUILD)/test_qr $(BUILD)/pass-gpd ## Run the unit, interface and install tests.
 	$(BUILD)/test_cli
 	$(BUILD)/test_config
 	$(BUILD)/test_help
 	$(BUILD)/test_otp
+	$(BUILD)/test_qr
 	$(PYTHON) tests/test_ui.py $(BUILD)/pass-gpd
 	sh tests/test-install.sh
 
@@ -82,6 +83,10 @@ $(BUILD)/test_help: tests/test_help.c src/help.c $(TEST_DEPS) $(HEADERS) | $(BUI
 $(BUILD)/test_otp: tests/test_otp.c src/otp.c include/otp.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all) \
 		$(LDFLAGS) -o $@ tests/test_otp.c src/otp.c $(GCRYPT_LIBS)
+
+$(BUILD)/test_qr: tests/test_qr.c src/qr.c $(HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -g -fno-pie -no-pie $(if $(SANITIZE),-fsanitize=$(SANITIZE) -fno-sanitize-recover=all) \
+		$(LDFLAGS) -o $@ tests/test_qr.c src/qr.c $(LDLIBS)
 
 format: ## Format the sources with clang-format.
 	clang-format -i $(SOURCES)
