@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Chris <goabonga@pm.me> */
 
+#include "browse.h"
 #include "config.h"
+#include "entry.h"
+#include "gpg.h"
 #include "help.h"
 #include "pass-gpd.h"
+#include "store.h"
 
 #include <ctui/statusbar.h>
 #include <ctui/tabbar.h>
@@ -13,10 +17,37 @@
 #include <locale.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #define BRAND_UNICODE "\xef\x80\xa3" /* a padlock (Nerd Fonts) */
 #define BRAND_ASCII "[#]"
+
+enum { KEY_ESC = 27 };
+
+typedef struct app {
+	const pass_gpd_config *config;
+	pass_gpd_store store;
+	bool has_store;
+	char store_error[512];
+	pass_gpd_store_list entries;
+	pass_gpd_browse browse;
+	pass_gpd_entry entry;
+	pass_gpd_gpg gpg;
+	bool has_gpg;
+	pass_gpd_help help;
+	char message[256];
+	ctui_tone message_tone;
+} app;
+
+static void say(app *a, ctui_tone tone, const char *text)
+{
+	size_t n = strnlen(text, sizeof(a->message) - 1);
+
+	memcpy(a->message, text, n);
+	a->message[n] = '\0';
+	a->message_tone = tone;
+}
 
 /* The brand on green and its divider into the bar. */
 static void draw_brand(const char *lock)
@@ -32,68 +63,256 @@ static void draw_brand(const char *lock)
 				 ctui_tone_background(CTUI_TONE_BAR)));
 }
 
-static void draw(const pass_gpd_config *config, const pass_gpd_help *help)
+/* The rows between the bars. */
+static int body_rows(void)
+{
+	return LINES > 2 ? LINES - 2 : 0;
+}
+
+static void draw_missing_store(const app *a)
+{
+	int muted = ctui_attr(CTUI_PAIR_MUTED, false);
+	char line[PASS_GPD_STORE_PATH_MAX + 64];
+
+	snprintf(line, sizeof(line), "No password store at %s.",
+		 a->store.dir[0] ? a->store.dir : "~/.password-store");
+	ctui_put(2, 2, COLS - 2, line, ctui_attr(CTUI_PAIR_ERROR, false));
+	ctui_put(4, 2, COLS - 2, "Create one with: pass init GPG-ID", muted);
+}
+
+static void draw_body(app *a)
+{
+	int rows = body_rows();
+
+	if (rows <= 0)
+		return;
+	if (!a->has_store)
+		draw_missing_store(a);
+	else if (a->entry.open)
+		pass_gpd_entry_draw(&a->entry, 1, 0, rows, COLS);
+	else if (!a->entries.count)
+		ctui_put(2, 2, COLS - 2, "The store is empty.",
+			 ctui_attr(CTUI_PAIR_MUTED, false));
+	else
+		pass_gpd_browse_draw(&a->browse, 1, 0, rows, COLS);
+}
+
+static void draw(app *a)
 {
 	bool unicode = ctui_theme_unicode();
 	/* The trailing space keeps the cell of the divider. */
 	ctui_tabbar bar = {.brand =
 			       unicode ? BRAND_UNICODE " " : BRAND_ASCII " "};
-	const ctui_segment left[] = {{"pass-gpd", CTUI_TONE_DARK, true}};
+	char context[64] = "";
+	ctui_segment left[3] = {{"pass-gpd", CTUI_TONE_DARK, true}};
+	size_t count = 1;
 	const ctui_segment right[] = {
 	    {PASS_GPD_VERSION, CTUI_TONE_DARK, false}};
 
-	ctui_style_begin(&config->style);
+	if (a->has_store && !a->entry.open) {
+		snprintf(context, sizeof(context), "%zu/%zu", a->browse.count,
+			 a->entries.count);
+		left[count++] = (ctui_segment){context, CTUI_TONE_IDLE, false};
+	}
+	if (a->message[0])
+		left[count++] =
+		    (ctui_segment){a->message, a->message_tone, false};
+	ctui_style_begin(&a->config->style);
 	erase();
 	if (LINES > 0) {
 		ctui_tabbar_draw(0, &bar);
 		draw_brand(unicode ? BRAND_UNICODE : BRAND_ASCII);
 	}
+	draw_body(a);
 	if (LINES > 1)
-		ctui_statusbar_draw(LINES - 1, left, 1, right, 1);
-	pass_gpd_help_draw(help);
+		ctui_statusbar_draw(LINES - 1, left, count, right, 1);
+	pass_gpd_help_draw(&a->help);
 	ctui_style_end();
 	refresh();
 }
 
-static void mouse(pass_gpd_help *help)
+static void load_entries(app *a)
+{
+	char error[512];
+
+	pass_gpd_store_list_free(&a->entries);
+	if (!pass_gpd_store_entries(&a->store, &a->entries, error,
+				    sizeof(error)))
+		say(a, CTUI_TONE_BAD, error);
+	if (!pass_gpd_browse_set(&a->browse, &a->entries))
+		say(a, CTUI_TONE_BAD, "out of memory");
+}
+
+static void open_entry(app *a, const char *name)
+{
+	char path[PASS_GPD_STORE_PATH_MAX], error[512];
+	pass_gpd_secret text;
+
+	if (!a->has_gpg) {
+		say(a, CTUI_TONE_BAD, "gpg is not available");
+		return;
+	}
+	if (!pass_gpd_store_path(&a->store, name, path, sizeof(path))) {
+		say(a, CTUI_TONE_BAD, "invalid entry name");
+		return;
+	}
+	if (!pass_gpd_gpg_decrypt(&a->gpg, path, &text, error, sizeof(error))) {
+		say(a, CTUI_TONE_BAD, a->gpg.cancelled ? "Cancelled" : error);
+		return;
+	}
+	pass_gpd_entry_open(&a->entry, name, &text);
+}
+
+static void entry_key(app *a, int key, pass_gpd_action action)
+{
+	int rows = pass_gpd_entry_rows(body_rows());
+
+	if (action == PASS_GPD_ACT_REVEAL)
+		a->entry.revealed = !a->entry.revealed;
+	else if (key == KEY_ESC)
+		pass_gpd_entry_close(&a->entry);
+	else if (key == KEY_UP)
+		pass_gpd_entry_scroll(&a->entry, -1, rows);
+	else if (key == KEY_DOWN)
+		pass_gpd_entry_scroll(&a->entry, 1, rows);
+	else if (key == KEY_PPAGE)
+		pass_gpd_entry_scroll(&a->entry, -rows, rows);
+	else if (key == KEY_NPAGE)
+		pass_gpd_entry_scroll(&a->entry, rows, rows);
+}
+
+static void list_key(app *a, int key, pass_gpd_action action)
+{
+	const char *selected = pass_gpd_browse_selected(&a->browse);
+
+	if (!a->has_store)
+		return;
+	if (action == PASS_GPD_ACT_OPEN) {
+		if (selected)
+			open_entry(a, selected);
+	} else if (action == PASS_GPD_ACT_FILTER) {
+		pass_gpd_browse_filter(&a->browse);
+	} else {
+		pass_gpd_browse_key(
+		    &a->browse, key,
+		    pass_gpd_browse_rows(&a->browse, body_rows()));
+	}
+}
+
+static void mouse(app *a)
 {
 	MEVENT event;
 
 	/* One KEY_MOUSE can stand for several queued events. */
-	while (getmouse(&event) == OK)
-		pass_gpd_help_mouse(help, event.y, event.x, event.bstate, LINES,
-				    COLS);
+	while (getmouse(&event) == OK) {
+		if (a->help.open) {
+			pass_gpd_help_mouse(&a->help, event.y, event.x,
+					    event.bstate, LINES, COLS);
+		} else if (a->entry.open) {
+			int rows = pass_gpd_entry_rows(body_rows());
+			if (event.bstate & BUTTON4_PRESSED)
+				pass_gpd_entry_scroll(&a->entry, -1, rows);
+			else if (event.bstate & BUTTON5_PRESSED)
+				pass_gpd_entry_scroll(&a->entry, 1, rows);
+		} else if (a->has_store && event.y >= 1) {
+			int rows =
+			    pass_gpd_browse_rows(&a->browse, body_rows());
+			if (event.y - 1 < rows &&
+			    pass_gpd_browse_mouse(&a->browse, event.y - 1,
+						  event.bstate, rows)) {
+				const char *name =
+				    pass_gpd_browse_selected(&a->browse);
+				if (name)
+					open_entry(a, name);
+			}
+		}
+	}
 }
 
-static int loop(const pass_gpd_config *config)
+/* Returns false when the user quits. */
+static bool key_pressed(app *a, int key)
 {
-	pass_gpd_help help = {0};
+	pass_gpd_action action = pass_gpd_config_action(a->config, key);
 
+	a->message[0] = '\0';
+	if (a->help.open) {
+		pass_gpd_help_key(&a->help, key, LINES, COLS);
+		return true;
+	}
+	if (a->browse.filtering && !a->entry.open) {
+		pass_gpd_browse_filter_key(&a->browse, key);
+		return true;
+	}
+	if (action == PASS_GPD_ACT_HELP)
+		pass_gpd_help_open(&a->help);
+	else if (action == PASS_GPD_ACT_QUIT)
+		return false;
+	else if (a->entry.open)
+		entry_key(a, key, action);
+	else
+		list_key(a, key, action);
+	return true;
+}
+
+static int loop(app *a)
+{
 	for (;;) {
-		draw(config, &help);
+		draw(a);
 		int key = getch();
 		if (key == ERR)
 			return 1;
 		if (key == KEY_RESIZE)
 			clearok(stdscr, true);
 		else if (key == KEY_MOUSE)
-			mouse(&help);
-		else if (help.open)
-			pass_gpd_help_key(&help, key, LINES, COLS);
-		else if (pass_gpd_config_action(config, key) ==
-			 PASS_GPD_ACT_HELP)
-			pass_gpd_help_open(&help);
-		else if (pass_gpd_config_action(config, key) ==
-			 PASS_GPD_ACT_QUIT)
+			mouse(a);
+		else if (!key_pressed(a, key))
 			return 0;
 	}
+}
+
+/* The internal pinentry has no dialog yet: every question is cancelled. */
+static bool ask_cancel(void *data, const char *uid_hint, const char *info,
+		       bool previous_was_bad, char *out, size_t cap)
+{
+	(void)data;
+	(void)uid_hint;
+	(void)info;
+	(void)previous_was_bad;
+	(void)out;
+	(void)cap;
+	return false;
+}
+
+static void start(app *a)
+{
+	char error[512];
+
+	a->has_store = pass_gpd_store_open(&a->store, a->store_error,
+					   sizeof(a->store_error));
+	if (a->has_store)
+		load_entries(a);
+	a->has_gpg = pass_gpd_gpg_init(&a->gpg, a->config->pinentry, ask_cancel,
+				       a, error, sizeof(error));
+	if (!a->has_gpg)
+		say(a, CTUI_TONE_BAD, error);
+}
+
+static void stop(app *a)
+{
+	pass_gpd_entry_close(&a->entry);
+	pass_gpd_browse_free(&a->browse);
+	pass_gpd_store_list_free(&a->entries);
+	if (a->has_gpg)
+		pass_gpd_gpg_free(&a->gpg);
 }
 
 int pass_gpd_run(void)
 {
 	static pass_gpd_config config;
+	static app a;
 	char error[512];
 
+	pass_gpd_gpg_harden();
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
 		fputs("pass-gpd: an interactive terminal is required\n",
 		      stderr);
@@ -119,7 +338,10 @@ int pass_gpd_run(void)
 		mousemask(ALL_MOUSE_EVENTS, NULL);
 		pass_gpd_config_apply(&config);
 		pass_gpd_help_bind(&config);
-		status = loop(&config);
+		a.config = &config;
+		start(&a);
+		status = loop(&a);
+		stop(&a);
 		pass_gpd_help_bind(NULL);
 	}
 	endwin();

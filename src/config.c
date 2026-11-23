@@ -23,7 +23,41 @@ typedef struct action_spec {
 static const action_spec actions[PASS_GPD_ACT_COUNT] = {
     [PASS_GPD_ACT_HELP] = {"help", {"F1", "?"}},
     [PASS_GPD_ACT_QUIT] = {"quit", {"q", "Ctrl+Q"}},
+    [PASS_GPD_ACT_OPEN] = {"open", {"Enter"}},
+    [PASS_GPD_ACT_FILTER] = {"filter", {"/"}},
+    [PASS_GPD_ACT_REVEAL] = {"reveal", {"r"}},
 };
+
+const char *pass_gpd_config_action_name(pass_gpd_action action)
+{
+	return action < PASS_GPD_ACT_COUNT ? actions[action].name : "";
+}
+
+/* The settings of the other tables: [gpg], ... */
+typedef enum option_kind {
+	OPTION_CHOICE, /* a string among choices, stored as its index */
+} option_kind;
+
+typedef struct option_spec {
+	const char *table, *name;
+	option_kind kind;
+	size_t offset;
+	const char *const *choices; /* OPTION_CHOICE, NULL-terminated */
+	const char *comment;	    /* for --dump-config */
+} option_spec;
+
+static const char *const pinentry_choices[] = {"internal", "gpg", NULL};
+
+static const option_spec options[] = {
+    {"gpg", "pinentry", OPTION_CHOICE, offsetof(pass_gpd_config, pinentry),
+     pinentry_choices,
+     "\"internal\" asks the passphrase in pass-gpd, \"gpg\" uses the "
+     "pinentry of gpg-agent"},
+};
+
+#define OPTION_COUNT (sizeof(options) / sizeof(options[0]))
+
+static const char *const tables[] = {"keybindings", "theme", "gpg"};
 
 static int normalize(int key)
 {
@@ -321,6 +355,79 @@ static bool theme(pass_gpd_config *c, struct json_object *table, char *error,
 	return true;
 }
 
+/* "expected \"a\" or \"b\"" for the choices of an option. */
+static void expected_choices(const option_spec *o, char *out, size_t cap)
+{
+	size_t used = (size_t)snprintf(out, cap, "expected");
+
+	for (size_t i = 0; o->choices[i] && used < cap; i++)
+		used += (size_t)snprintf(
+		    out + used, cap - used, "%s\"%s\"",
+		    i == 0 ? " " : (o->choices[i + 1] ? ", " : " or "),
+		    o->choices[i]);
+}
+
+static bool option_value(pass_gpd_config *c, const option_spec *o,
+			 struct json_object *value, char *error, size_t cap)
+{
+	char message[160];
+
+	switch (o->kind) {
+	case OPTION_CHOICE:
+		if (valid_string(value))
+			for (size_t i = 0; o->choices[i]; i++)
+				if (!strcmp(json_object_get_string(value),
+					    o->choices[i])) {
+					*(int *)((char *)c + o->offset) =
+					    (int)i;
+					return true;
+				}
+		expected_choices(o, message, sizeof(message));
+		return failure(error, cap, o->name, message);
+	}
+	return false;
+}
+
+/* The options of one table ([gpg], ...). */
+static bool settings(pass_gpd_config *c, const char *table,
+		     struct json_object *value, char *error, size_t cap)
+{
+	if (!value)
+		return true;
+	if (!json_object_is_type(value, json_type_object))
+		return failure(error, cap, table, "expected a table");
+	json_object_object_foreach(value, key, item)
+	{
+		const option_spec *o = NULL;
+		for (size_t i = 0; i < OPTION_COUNT; i++)
+			if (!strcmp(options[i].table, table) &&
+			    !strcmp(options[i].name, key))
+				o = &options[i];
+		if (!o) {
+			char message[128];
+			snprintf(message, sizeof(message), "unknown %s option",
+				 table);
+			return failure(error, cap, key, message);
+		}
+		if (!option_value(c, o, item, error, cap))
+			return false;
+	}
+	return true;
+}
+
+static void dump_option(FILE *out, const pass_gpd_config *c,
+			const option_spec *o)
+{
+	const int *value = (const int *)((const char *)c + o->offset);
+
+	fprintf(out, "# %s\n", o->comment);
+	switch (o->kind) {
+	case OPTION_CHOICE:
+		fprintf(out, "%s = \"%s\"\n", o->name, o->choices[*value]);
+		break;
+	}
+}
+
 static bool config_path(pass_gpd_config *c, char *error, size_t cap)
 {
 	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
@@ -407,8 +514,10 @@ bool pass_gpd_config_load(pass_gpd_config *c, char *error, size_t cap)
 	json_object_object_foreach(root, key, value)
 	{
 		(void)value;
-		if (strcmp(key, "keybindings") != 0 &&
-		    strcmp(key, "theme") != 0) {
+		bool known = false;
+		for (size_t i = 0; i < sizeof(tables) / sizeof(tables[0]); i++)
+			known = known || !strcmp(key, tables[i]);
+		if (!known) {
 			ok = failure(detail, sizeof(detail), key,
 				     "unknown configuration table");
 			break;
@@ -420,6 +529,9 @@ bool pass_gpd_config_load(pass_gpd_config *c, char *error, size_t cap)
 	if (ok)
 		ok = theme(&candidate, field(root, "theme"), detail,
 			   sizeof(detail));
+	for (size_t i = 2; ok && i < sizeof(tables) / sizeof(tables[0]); i++)
+		ok = settings(&candidate, tables[i], field(root, tables[i]),
+			      detail, sizeof(detail));
 	if (ok)
 		ok = validate_bindings(&candidate, detail, sizeof(detail));
 	json_object_put(root);
@@ -472,4 +584,10 @@ void pass_gpd_config_dump(FILE *out)
 	for (size_t i = 0; i < sizeof(colors) / sizeof(colors[0]); i++)
 		fprintf(out, "%s = %d\n", colors[i].name,
 			*(const int *)((const char *)&c + colors[i].offset));
+	for (size_t t = 2; t < sizeof(tables) / sizeof(tables[0]); t++) {
+		fprintf(out, "\n[%s]\n", tables[t]);
+		for (size_t i = 0; i < OPTION_COUNT; i++)
+			if (!strcmp(options[i].table, tables[t]))
+				dump_option(out, &c, &options[i]);
+	}
 }

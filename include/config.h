@@ -4,6 +4,8 @@
 #ifndef PASS_GPD_CONFIG_H
 #define PASS_GPD_CONFIG_H
 
+#include "gpg.h"
+
 #include <ctui/theme.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -14,6 +16,9 @@
 typedef enum pass_gpd_action {
 	PASS_GPD_ACT_HELP,
 	PASS_GPD_ACT_QUIT,
+	PASS_GPD_ACT_OPEN,
+	PASS_GPD_ACT_FILTER,
+	PASS_GPD_ACT_REVEAL,
 	PASS_GPD_ACT_COUNT
 } pass_gpd_action;
 
@@ -28,6 +33,7 @@ typedef struct pass_gpd_config {
 	ctui_palette palette;
 	ctui_style style;
 	int foreground, background;
+	pass_gpd_gpg_pinentry pinentry; /* [gpg] pinentry */
 	char path[4096]; /* the file that was read, empty for the defaults */
 } pass_gpd_config;
 
@@ -39,6 +45,9 @@ void pass_gpd_config_default(pass_gpd_config *config);
  * error when the file cannot be read or is invalid.
  */
 bool pass_gpd_config_load(pass_gpd_config *config, char *error, size_t cap);
+
+/* The name of an action in [keybindings] ("help"). */
+const char *pass_gpd_config_action_name(pass_gpd_action action);
 
 /* The action bound to key, or PASS_GPD_ACT_COUNT. */
 pass_gpd_action pass_gpd_config_action(const pass_gpd_config *config, int key);
