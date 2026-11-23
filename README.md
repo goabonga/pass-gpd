@@ -42,6 +42,23 @@ git repository like `pass git init`. It refuses a store that already has a
 `.gpg-id` (use `pass init` to re-encrypt one). It exits with 0 on success,
 1 on an error and 2 without a key.
 
+The store can be changed like with `pass`:
+
+- `a` adds an entry: its name (folders are created as needed), then its
+  password, typed twice, or nothing to generate one of 25 characters
+  (`[generate]`, from the kernel's random generator, like
+  `pass generate`); an existing entry is replaced only after asking;
+- `e` edits the whole text of the entry (the password and its other
+  lines); `Ctrl+S` saves it, `Esc` drops the changes;
+- `m` renames or moves the entry, like `pass mv`: it is re-encrypted when
+  the keys of its new folder differ (their `.gpg-id`), and an existing
+  entry is replaced only after asking;
+- `d` deletes the entry after asking, like `pass rm`.
+
+Entries are written to a temporary file that replaces the old one only
+once complete, and encrypted for the keys of the nearest `.gpg-id` (or
+`$PASSWORD_STORE_KEY`).
+
 Like `pass`, pass-gpd records every change of the store in its git
 repository, with the commit messages of `pass`. When the store is not a git
 repository, pass-gpd offers to make it one when it starts (`y` or `n`);
@@ -98,6 +115,11 @@ decrypted secrets never reach the disk.
 | `r` | in an entry, show or hide the password |
 | `c` | copy the password of the open or selected entry |
 | `y`, `n` | answer a question; `Esc` answers no |
+| `a` | add an entry |
+| `e` | edit the open or selected entry |
+| `m` | rename or move the open or selected entry |
+| `d` | delete the open or selected entry |
+| `Ctrl+S`, `Esc` | in the editor, save or drop the changes |
 | `Enter`, `Esc` | in the passphrase field, give or cancel the passphrase |
 
 The keys can be changed in the [configuration](#configuration).
@@ -115,7 +137,7 @@ pass-gpd --check-config                                    # validate the file
 ```
 
 `[keybindings]` binds each action (`help`, `quit`, `open`, `filter`,
-`reveal`, `copy`) to a shortcut or to a list of up to four: a printable character
+`reveal`, `copy`, `add`, `edit`, `rename`, `delete`, `save`) to a shortcut or to a list of up to four: a printable character
 (`q`, `?`), `Ctrl+A` to `Ctrl+Z`, `F1` to `F24`, `Up`, `Down`, `Left`,
 `Right`, `Home`, `End`, `PageUp`, `PageDown`, `Enter`, `Tab`, `Space`,
 `Backspace` or `Delete`. An empty list disables an
@@ -136,6 +158,10 @@ cleared (`0` never clears it, at most `86400`).
 `[git]` sets `enabled` (`true` by default): `false` neither records the
 changes in git nor offers to create the repository, nor makes one with
 `--init`.
+
+`[generate]` sets the generated passwords: `length` (`25` by default, `1`
+to `1024`) and `symbols` (`true` by default; `false` keeps letters and
+digits only, like `pass generate --no-symbols`).
 
 [examples/config.toml](examples/config.toml) lists every setting with its
 default value.

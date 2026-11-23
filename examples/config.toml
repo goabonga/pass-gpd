@@ -6,6 +6,11 @@ open = ["Enter"]
 filter = ["/"]
 reveal = ["r"]
 copy = ["c"]
+add = ["a"]
+edit = ["e"]
+rename = ["m"]
+delete = ["d"]
+save = ["Ctrl+S"]
 
 # xterm-256 indexes (-1 = terminal default), names or #RRGGBB strings
 [theme]
@@ -38,3 +43,9 @@ timeout = 45
 [git]
 # record every change in the git repository of the store, offering to create it
 enabled = true
+
+[generate]
+# characters of a generated password
+length = 25
+# punctuation in generated passwords, not only letters and digits
+symbols = true
