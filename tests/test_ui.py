@@ -196,12 +196,10 @@ class Keyring:
     """A temporary GNUPGHOME with an unprotected key, whose agent never shows a
     pinentry of its own; never the user's keyring."""
 
-    def __init__(self):
+    def __init__(self, agent="allow-loopback-pinentry\npinentry-program /bin/false\n"):
         self.root = tempfile.mkdtemp(prefix="pass-gpd-ui-")
         self.gnupg = os.path.join(self.root, "gnupg")
         os.mkdir(self.gnupg, 0o700)
-        with open(os.path.join(self.gnupg, "gpg-agent.conf"), "w") as f:
-            f.write("allow-loopback-pinentry\npinentry-program /bin/false\n")
         self.env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": self.root,
@@ -211,26 +209,40 @@ class Keyring:
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CEILING_DIRECTORIES": self.root,
         }
+        self.agent("allow-loopback-pinentry\npinentry-program /bin/false\n")
         quiet("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
               "--quick-gen-key", "Alice <alice@example.org>", "default", "default",
               "never", env=self.env)
+        # Bob's key is protected by a passphrase, which is never cached.
+        quiet("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase",
+              "bobpass", "--quick-gen-key", "Bob <bob@example.org>", "default",
+              "default", "never", env=self.env)
+        self.agent(agent + "default-cache-ttl 0\nmax-cache-ttl 0\n")
 
-    def store(self, entries, git=True):
-        """A new store holding entries ({name: text}) encrypted for the key."""
+    def agent(self, conf):
+        """Writes gpg-agent.conf and restarts the agent so that it reads it."""
+        with open(os.path.join(self.gnupg, "gpg-agent.conf"), "w") as f:
+            f.write(conf)
+        subprocess.run(["gpgconf", "--homedir", self.gnupg, "--kill", "gpg-agent"],
+                       env=self.env, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+
+    def store(self, entries, git=True, recipient="alice@example.org"):
+        """A new store holding entries ({name: text}) encrypted for recipient."""
         store = tempfile.mkdtemp(prefix="store-", dir=self.root)
         with open(os.path.join(store, ".gpg-id"), "w") as f:
-            f.write("alice@example.org\n")
+            f.write(recipient + "\n")
         for name, text in entries.items():
             path = os.path.join(store, name + ".gpg")
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            self.encrypt(text, path)
+            self.encrypt(text, path, recipient)
         if git:
             quiet("git", "-C", store, "init", "-q", env=self.env)
         return store
 
-    def encrypt(self, text, path):
+    def encrypt(self, text, path, recipient="alice@example.org"):
         subprocess.run(["gpg", "--batch", "--yes", "--trust-model", "always", "-e",
-                        "-r", "alice@example.org", "-o", path], input=text.encode(),
+                        "-r", recipient, "-o", path], input=text.encode(),
                        env=self.env, check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
 
@@ -299,6 +311,9 @@ class Pty(unittest.TestCase):
     def shown(self):
         """The text on the screen of the last interface spawned."""
         return self.screen.text().encode()
+
+    def status_line(self):
+        return self.screen.text().split("\n")[-1]
 
     def read_until(self, master, needle, timeout=10):
         """Reads until needle is on the screen or in the output read now."""
@@ -507,6 +522,137 @@ class StoreTests(Pty):
         pid, master = self.spawn()
         self.read_until(master, b'pinentry: expected "internal" or "gpg"')
         self.assertEqual(self.wait_exit(pid, master), 1)
+
+
+BOB = {"bob/site": "b0b-secret\nuser: bob\n"}
+
+
+class PinentryTests(Pty):
+    """The internal pinentry asks the passphrase of Bob's key."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = KEYRING.store(BOB, recipient="bob@example.org")
+
+    def open_dialog(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"1/1")
+        os.write(master, b"\r")
+        self.read_until(master, b"Passphrase of the key of Bob <bob@example.org>")
+        return pid, master
+
+    def test_asks_the_passphrase_and_again_when_it_is_wrong(self):
+        pid, master = self.open_dialog()
+        os.write(master, b"wrong\r")
+        self.read_until(master, b"Wrong passphrase, try again.")
+        self.assertNotIn(b"wrong", self.shown())
+        os.write(master, b"bobpass")
+        self.read_until(master, b"*******")
+        self.assertNotIn(b"bobpass", self.shown())
+        os.write(master, b"\r")
+        self.read_until(master, b"user: bob")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_esc_cancels(self):
+        pid, master = self.open_dialog()
+        os.write(master, b"abc\x1b")
+        self.read_until(master, b"Cancelled")
+        self.assertNotIn(b"user: bob", self.shown())
+        time.sleep(0.2)
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+    def test_the_close_button_cancels(self):
+        helper = os.path.join(os.path.dirname(BINARY), "test_pinentry")
+        result = subprocess.run([helper, "--close", "24", "80"], capture_output=True,
+                                check=True)
+        y, x = (int(n) + 1 for n in result.stdout.split())
+        pid, master = self.open_dialog()
+        os.write(master, f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+        self.read_until(master, b"Cancelled")
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+
+
+FAKE_PINENTRY = """#!/bin/sh
+# Answers the passphrase of Bob's key like a pinentry, and says it ran.
+echo used >> "$(dirname "$0")/pinentry.log"
+echo "OK pleased to meet you"
+while read -r command rest; do
+    case "$command" in
+    GETPIN) echo "D bobpass"; echo OK ;;
+    BYE) echo OK; exit 0 ;;
+    *) echo OK ;;
+    esac
+done
+"""
+
+
+class AgentPinentryTests(Pty):
+    """gpg-agent asks with its own pinentry: when it refuses the internal
+    one, or when the configuration chooses it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keyring = Keyring()
+        fake = os.path.join(cls.keyring.root, "pinentry")
+        with open(fake, "w") as f:
+            f.write(FAKE_PINENTRY)
+        os.chmod(fake, 0o755)
+        cls.log = os.path.join(cls.keyring.root, "pinentry.log")
+        cls.fake = fake
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.keyring.close()
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.keyring.store(BOB, recipient="bob@example.org")
+        if os.path.exists(self.log):
+            os.unlink(self.log)
+
+    def spawn(self, rows=24, columns=80):
+        global KEYRING
+        saved, KEYRING = KEYRING, self.keyring
+        try:
+            return super().spawn(rows, columns)
+        finally:
+            KEYRING = saved
+
+    def open_twice(self):
+        pid, master = self.spawn()
+        self.read_until(master, b"1/1")
+        os.write(master, b"\r")
+        self.read_until(master, b"user: bob")
+        self.assertTrue(self.still_running(pid, master))  # the whole screen
+        first = self.status_line()
+        os.write(master, b"\x1b")
+        self.read_until(master, b"1/1")
+        os.write(master, b"\r")
+        self.read_until(master, b"user: bob")
+        self.assertTrue(self.still_running(pid, master))
+        second = self.status_line()
+        os.write(master, b"q")
+        self.assertEqual(self.wait_exit(pid, master), 0)
+        with open(self.log) as f:
+            self.assertEqual(f.read(), "used\nused\n")
+        return first, second
+
+    def test_a_refused_internal_pinentry_is_told_once(self):
+        self.keyring.agent(f"no-allow-loopback-pinentry\npinentry-program {self.fake}\n"
+                           "default-cache-ttl 0\nmax-cache-ttl 0\n")
+        first, second = self.open_twice()
+        self.assertIn("refused the internal pinentry", first)
+        self.assertNotIn("refused", second)
+
+    def test_the_gpg_pinentry_when_configured(self):
+        self.keyring.agent(f"pinentry-program {self.fake}\n"
+                           "default-cache-ttl 0\nmax-cache-ttl 0\n")
+        self.configure('[gpg]\npinentry = "gpg"\n')
+        first, second = self.open_twice()
+        self.assertNotIn("refused", first + second)
 
 
 if __name__ == "__main__":
