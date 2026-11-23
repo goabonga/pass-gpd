@@ -12,6 +12,10 @@ JSON_CFLAGS = $(shell $(PKG_CONFIG) --cflags json-c)
 JSON_LIBS = $(shell $(PKG_CONFIG) --libs json-c)
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L $(CTUI_CFLAGS) $(JSON_CFLAGS)
 LDLIBS  += $(CTUI_LIBS) $(JSON_LIBS)
+GCRYPT_CFLAGS = $(shell $(PKG_CONFIG) --cflags libgcrypt)
+GCRYPT_LIBS = $(shell $(PKG_CONFIG) --libs libgcrypt)
+CPPFLAGS += $(GCRYPT_CFLAGS)
+LDLIBS  += $(GCRYPT_LIBS)
 # The C++ runtime of the toml11 bridge, for the programs linked by $(CC).
 CXXLIBS ?= -lstdc++
 CFLAGS  ?= -O2
@@ -27,6 +31,7 @@ BUILD   := build
 
 LIB_OBJ := $(BUILD)/cli.o $(BUILD)/config.o $(BUILD)/help.o $(BUILD)/ui.o \
 	$(BUILD)/toml_bridge.o
+LIB_OBJ += $(BUILD)/otp.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
