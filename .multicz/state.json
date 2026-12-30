@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "git_head": "f32ff579de70ef702ff73c38c2217a474cb391fa",
+  "git_head_short": "f32ff57",
+  "timestamp": "2026-12-30T23:07:48Z",
+  "components": {
+    "pass-gpd": {
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "tag_sha": null
+    }
+  }
+}
