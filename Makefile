@@ -37,9 +37,11 @@ WAYLAND_PROTOCOLS = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocol
 # The C++ runtime of the toml11 bridge, for the programs linked by $(CC).
 CXXLIBS ?= -lstdc++
 CFLAGS  ?= -O2
-CFLAGS  += -std=c11 -Wall -Wextra -Wpedantic -Werror -Iinclude
+# Pass WERROR= to build with warnings only (what a package build does).
+WERROR  ?= -Werror
+CFLAGS  += -std=c11 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 CXXFLAGS ?= -O2
-CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic -Werror -Iinclude
+CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic $(WERROR) -Iinclude
 PREFIX  ?= /usr/local
 PYTHON  ?= python3
 SANITIZE ?= address,undefined
@@ -228,6 +230,7 @@ help: ## Show the targets and the build options.
 		'CPPFLAGS' 'Preprocessor flags; the ctui and json-c flags are added.' \
 		'LDFLAGS' 'Linker flags.' \
 		'LDLIBS' 'Libraries; the ctui and json-c libraries are added.' \
+		'WERROR' 'Flag turning warnings into errors (default: -Werror; empty keeps them warnings).' \
 		'PKG_CONFIG' 'pkg-config executable (default: pkg-config).' \
 		'PREFIX' 'Installation prefix (default: /usr/local).' \
 		'DESTDIR' 'Installation staging directory.' \
