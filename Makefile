@@ -72,7 +72,7 @@ LIB_OBJ += $(BUILD)/sharedlg.o
 # What the unit tests link besides their own sources.
 TEST_DEPS := src/config.c $(BUILD)/toml_bridge.o
 
-.PHONY: all help test format format-check lint clean install
+.PHONY: all help test format format-check lint clean install uninstall
 
 all: $(BUILD)/pass-gpd ## Build pass-gpd (default target).
 
@@ -214,6 +214,10 @@ lint: $(PROTOCOL_HEADERS) ## Analyse the sources with clang-tidy.
 install: all ## Install pass-gpd and its manual page under PREFIX, honouring DESTDIR.
 	install -Dm755 $(BUILD)/pass-gpd $(DESTDIR)$(PREFIX)/bin/pass-gpd
 	install -Dm644 doc/pass-gpd.1 $(DESTDIR)$(PREFIX)/share/man/man1/pass-gpd.1
+
+uninstall: ## Remove the files installed under PREFIX.
+	rm -f $(DESTDIR)$(PREFIX)/bin/pass-gpd
+	rm -f $(DESTDIR)$(PREFIX)/share/man/man1/pass-gpd.1
 
 clean: ## Remove build artifacts.
 	rm -rf $(BUILD)
