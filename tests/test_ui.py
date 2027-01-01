@@ -1243,6 +1243,7 @@ class OtpEntryTests(TerminalClipboard, Pty):
         pid, master = self.started(1)
         os.write(master, b"\r")
         self.read_until(master, b"s left")
+        self.read_until(master, b"note: kept")  # the last line of the entry
         text = self.screen.text()
         self.assertNotIn("Password", text)
         self.assertNotIn("*****", text)
@@ -1284,7 +1285,7 @@ class OtpEntryTests(TerminalClipboard, Pty):
         os.write(master, b"\x7f" * 25 + NEW_URI.encode() + b"\r")
         self.read_until(master, b"Added the OTP entry new/otp")
         self.read_until(master, b"s left")
-        self.assertIn(b" URI       " + NEW_URI.encode(), self.shown())
+        self.read_until(master, b" URI       " + NEW_URI.encode())
         self.quit(pid, master)
         self.assertEqual(self.entry("new/otp"), NEW_URI + "\n")
         self.assertEqual(self.log()[0], "Add OTP secret for new/otp to store.")
@@ -1298,8 +1299,8 @@ class OtpEntryTests(TerminalClipboard, Pty):
         os.write(master, NEW_URI.encode() + b"\r")
         self.read_until(master, b"Added the OTP secret to web/mixed")
         self.read_until(master, b"s left")
+        self.read_until(master, NEW_URI.encode())
         self.assertIn(b"Password  ************", self.shown())
-        self.assertIn(NEW_URI.encode(), self.shown())
         self.quit(pid, master)
         self.assertEqual(self.entry("web/mixed"),
                          "pw-mixed\nlogin: eve\n" + NEW_URI + "\n")
